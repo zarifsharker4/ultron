@@ -145,7 +145,7 @@ jobs:
           tag_name: build-latest
           name: Ultron build-latest (all platforms)
           prerelease: true
-          body: CI outputs for Ultron: unsigned iOS xcarchive, Windows installer, Linux AppImage and .deb. The Android APK is on the apk-latest release.
+          body: "CI outputs for Ultron - unsigned iOS xcarchive, Windows installer, Linux AppImage and .deb. The Android APK is on the apk-latest release."
           files: |
             release/Ultron-ios-unsigned-xcarchive.zip
             release/Ultron-ios-web-public.zip
@@ -175,7 +175,7 @@ jobs:
           tag_name: build-latest
           name: Ultron build-latest (all platforms)
           prerelease: true
-          body: CI outputs for Ultron: unsigned iOS xcarchive, Windows installer, Linux AppImage and .deb. The Android APK is on the apk-latest release.
+          body: "CI outputs for Ultron - unsigned iOS xcarchive, Windows installer, Linux AppImage and .deb. The Android APK is on the apk-latest release."
           files: release/*.exe
 
   linux:
@@ -204,7 +204,7 @@ jobs:
           tag_name: build-latest
           name: Ultron build-latest (all platforms)
           prerelease: true
-          body: CI outputs for Ultron: unsigned iOS xcarchive, Windows installer, Linux AppImage and .deb. The Android APK is on the apk-latest release.
+          body: "CI outputs for Ultron - unsigned iOS xcarchive, Windows installer, Linux AppImage and .deb. The Android APK is on the apk-latest release."
           files: |
             release/*.AppImage
             release/*.deb
