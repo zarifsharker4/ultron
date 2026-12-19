@@ -11,15 +11,26 @@ module.exports = {
     main: 'electron/main.cjs',
   },
   linux: {
-    target: ['AppImage', 'dir'],
+    target: ['AppImage', 'deb'],
     category: 'Utility',
     icon: 'build/icon.png',
     executableName: 'ultron',
+    maintainer: 'Zarif <zarif@ultron.local>',
+    synopsis: 'Ultron: private local AI assistant',
     artifactName: 'Ultron-${version}-linux-${arch}.${ext}',
   },
+  deb: {
+    priority: 'optional',
+  },
   win: {
-    target: ['portable'],
+    target: ['nsis'],
     icon: 'build/icon.png',
-    artifactName: 'Ultron-${version}-win-${arch}.${ext}',
+    artifactName: 'Ultron-${version}-win-${arch}-setup.${ext}',
+  },
+  nsis: {
+    oneClick: false,
+    perMachine: false,
+    allowToChangeInstallationDirectory: true,
+    createDesktopShortcut: true,
   },
 };

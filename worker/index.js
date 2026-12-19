@@ -7,11 +7,11 @@
 
 const CSP = [
   "default-src 'self'",
-  "script-src 'self' 'wasm-unsafe-eval'",
+  "script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' blob: data: https://ultron-g9ekwu.freebuff.site https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com https://api.groq.com https://openrouter.ai https://api.x.ai https://api.mistral.ai https://api.deepseek.com https://api.together.xyz https://api.fireworks.ai https://api.perplexity.ai https://api.cerebras.ai https://router.huggingface.co https://models.github.ai https://huggingface.co https://*.hf.co https://cas-bridge.xethub.hf.co",
+  "connect-src 'self' blob: data: https://api.github.com https://cloudflareinsights.com https://ultron-g9ekwu.freebuff.site https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com https://api.groq.com https://openrouter.ai https://api.x.ai https://api.mistral.ai https://api.deepseek.com https://api.together.xyz https://api.fireworks.ai https://api.perplexity.ai https://api.cerebras.ai https://router.huggingface.co https://models.github.ai https://huggingface.co https://*.hf.co https://cas-bridge.xethub.hf.co",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",
@@ -48,7 +48,7 @@ const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
   'Access-Control-Allow-Headers': 'Range',
-  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Ultron-Model-Size',
   'Access-Control-Max-Age': '86400',
 };
 
