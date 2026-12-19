@@ -3,6 +3,17 @@ package com.zarif.ultron;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.os.Build;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -23,15 +34,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
- * Native local-model bridge for Ultron.
+ * Native bridge for Ultron.
  * - Downloads GGUF files from huggingface.co only, into the app-private files dir.
  * - Loads them with llama.cpp (libultron_llama.so) and generates text on the CPU.
+ * - Wraps API keys with a non-exportable Android Keystore AES-256-GCM key.
  * No file outside the app-private models folder can be read or deleted.
  */
 @CapacitorPlugin(name = "LlamaBridge")
 public class LlamaBridgePlugin extends Plugin {
     private static final Pattern SAFE_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,80}\\.gguf$");
     private static final String ALLOWED_PREFIX = "https://huggingface.co/";
+    private static final String KS_PROVIDER = "AndroidKeyStore";
+    private static final String KS_ALIAS = "ultron_secret_wrap_v1";
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -66,7 +80,7 @@ public class LlamaBridgePlugin extends Plugin {
             am.getMemoryInfo(mi);
             ramMb = mi.totalMem / (1024L * 1024L);
         }
-        ret.put("platform", Build.VERSION.SDK_INT >= 31 ? "android" : "android");
+        ret.put("platform", "android");
         ret.put("ramMb", ramMb);
         ret.put("cores", Runtime.getRuntime().availableProcessors());
         ret.put("abi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown");
@@ -268,6 +282,92 @@ public class LlamaBridgePlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("text", out == null ? "" : out);
             call.resolve(ret);
+        });
+    }
+
+    // ---------- Android Keystore secret vault ----------
+    // API keys are wrapped by a non-exportable AES-256-GCM key that lives in the
+    // Android Keystore (hardware-backed where available). Payload: v2.<iv>.<ct>.
+
+    private synchronized SecretKey wrapKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance(KS_PROVIDER);
+        ks.load(null);
+        java.security.Key existing = ks.getKey(KS_ALIAS, null);
+        if (existing instanceof SecretKey) return (SecretKey) existing;
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KS_PROVIDER);
+        KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                KS_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build();
+        kg.init(spec);
+        return kg.generateKey();
+    }
+
+    @PluginMethod
+    public void vaultStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        try {
+            SecretKey k = wrapKey();
+            ret.put("available", k != null);
+            ret.put("backend", "Android Keystore AES-256-GCM");
+        } catch (Exception e) {
+            ret.put("available", false);
+            ret.put("backend", e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void wrapSecret(PluginCall call) {
+        final String plain = call.getString("plain");
+        if (plain == null) {
+            call.reject("Missing secret.");
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                SecretKey key = wrapKey();
+                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(Cipher.ENCRYPT_MODE, key);
+                byte[] iv = c.getIV();
+                byte[] ct = c.doFinal(plain.getBytes(StandardCharsets.UTF_8));
+                String payload = "v2." + Base64.encodeToString(iv, Base64.NO_WRAP) + "." + Base64.encodeToString(ct, Base64.NO_WRAP);
+                JSObject ret = new JSObject();
+                ret.put("payload", payload);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.toString() : e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void unwrapSecret(PluginCall call) {
+        final String payload = call.getString("payload");
+        if (payload == null) {
+            call.reject("Missing payload.");
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                String[] parts = payload.split("\\.");
+                if (parts.length != 3 || !"v2".equals(parts[0])) throw new IOException("Unknown secret format.");
+                byte[] iv = Base64.decode(parts[1], Base64.NO_WRAP);
+                byte[] ct = Base64.decode(parts[2], Base64.NO_WRAP);
+                SecretKey key = wrapKey();
+                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+                byte[] pt = c.doFinal(ct);
+                JSObject ret = new JSObject();
+                ret.put("plain", new String(pt, StandardCharsets.UTF_8));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.toString() : e.getMessage());
+            }
         });
     }
 
