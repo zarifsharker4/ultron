@@ -1,20 +1,23 @@
 # Ultron
 
 One private AI assistant for Android, iOS, Windows and Linux.
-Dark red and black. No account, no sign-in, no tracking.
+Dark, tense, machine-like UI. No account, no sign-in, no tracking.
 API keys and local AI models stay on your device.
 
 - Web build (free to open, no sign-in): https://ultron-g9ekwu.freebuff.site
-- Android APK: https://github.com/zarifsharker4/ultron/releases/download/apk-latest/Ultron-debug.apk
+- Android APK (built by GitHub Actions, uploaded to the `apk-latest` release): https://github.com/zarifsharker4/ultron/releases/download/apk-latest/Ultron-debug.apk
+- Other builds (unsigned iOS archive, Windows installer, Linux AppImage + deb): https://github.com/zarifsharker4/ultron/releases/tag/build-latest
+- Screenshots: [docs/screenshots.md](docs/screenshots.md)
 
 ## What it does
 
 - **Chat** with history, tools and slash commands (`/help`, `/time`, `/calc 2+2`, `/rename Ultron to Nova`, `/clear`).
-- **API Center**: add many keys, auto-detect the provider from the key shape (no provider picker), pick a model per key, test, enable/disable, remove. Keys are encrypted at rest with AES-GCM 256.
-- **Local Brain**: built-in GGUF catalog with free Hugging Face links (SHA-256 pinned). Download inside the app with progress, then load and run on the device. Native llama.cpp on Android (baseline armv8-a arm64-v8a + armeabi-v7a, downloads straight from Hugging Face and verifies SHA-256), llama.cpp WebAssembly (wllama main + compat builds bundled, no CDN) on web and desktop. In a browser, the download goes through the app's stateless catalog-only relay (`/dl/<modelId>` in `worker/index.js`) because the Hugging Face CDN blocks browser fetches; Android does not use the relay.
+- **API Center**: add many keys, auto-detect the provider from the key shape (no provider picker), pick a model per key, test, enable/disable, remove. Keys are encrypted at rest: Android Keystore AES-256-GCM (hardware-backed where available), WebCrypto AES-GCM fallback elsewhere.
+- **Local Brain**: built-in GGUF catalog with free Hugging Face links (SHA-256 pinned). Download inside the app with progress, then load and run on the device. Native llama.cpp on Android (baseline armv8-a arm64-v8a + armeabi-v7a, downloads straight from Hugging Face and verifies SHA-256). llama.cpp WebAssembly (wllama main + compat builds bundled, no CDN) on web and desktop, with SHA-256 verification in the browser (incremental hash over the stored file; a mismatch deletes the file). In a browser, the download goes through the app's stateless catalog-only relay (`/dl/<modelId>` in `worker/index.js`); Android does not use the relay.
 - **Rename**: type `rename Ultron to Nova` in chat, or use the Rename screen. Every label comes from one strings map.
-- **Settings**: avatar slot (drop `public/avatar/marble.png` or pick an image), storage use, security notes, Wipe all data (same as uninstall).
+- **Settings**: avatar slot, storage use, security notes, **App lock (optional PIN)**, **Updates** (shows current version, reads the latest GitHub release and opens the APK link), Wipe all data.
 - **Two layouts**: phone (top bar + bottom tabs) and desktop (sidebar + wider panes + keyboard shortcuts).
+- **UI style**: hard 1px outlines, sharp corners, monospace technical type, scanlines, red accents only where they mean something. No soft gradients, no rounded blobs, no emoji.
 
 ## Run the web build
 
@@ -39,15 +42,23 @@ cd android && ./gradlew assembleDebug
 ```
 
 `android/llama.cpp` and `android/app/src/main/jniLibs` are build outputs and are not in git.
-The release asset is built from this exact project and published to the `apk-latest` release.
+`gradle/wrapper/gradle-wrapper.jar` is a binary and is not in the GitHub mirror either:
+regenerate it with `gradle wrapper --gradle-version 8.2.1` in `android/` (or use the `gradle`
+CLI as the GitHub Actions workflow does, which needs no wrapper jar).
+
+The APK release asset is built and uploaded by the GitHub Actions workflow
+(`.github/workflows/build.yml`, Android job) to the `apk-latest` release on every push to main.
 
 ## Windows and Linux (Electron)
 
 ```bash
 npm run electron:start          # run the desktop shell
-npm run electron:build:linux    # AppImage + unpacked dir in release/
-npm run electron:build:win      # Windows portable exe (run on Windows, or Linux with wine)
+npm run electron:build:linux    # AppImage + deb in release/
+npm run electron:build:win      # Windows NSIS installer .exe (run on Windows)
 ```
+
+GitHub Actions builds both on `windows-latest` and `ubuntu-latest` and attaches them to the
+`build-latest` pre-release.
 
 The Electron shell loads the same `dist/` build through a custom `ultron://` scheme with
 context isolation, sandbox, no Node in the window, denied permissions and no remote navigation.
@@ -55,6 +66,14 @@ context isolation, sandbox, no Node in the window, denied permissions and no rem
 ## iOS
 
 See [docs/ios.md](docs/ios.md). The Xcode project is in `ios/App`.
+GitHub Actions (`macos-14`) runs Cap sync and builds an **unsigned** `App.xcarchive`; signing and
+installing on an iPhone needs Zarif's Apple account/team in Xcode.
+
+## CI (GitHub Actions)
+
+One workflow, jobs per OS: `web` (typecheck + build), `android` (APK arm64-v8a + armeabi-v7a,
+release upload), `ios` (unsigned archive on macOS), `windows` (installer .exe), `linux`
+(AppImage + deb). `workflow_dispatch` can also start it by hand.
 
 ## Docs
 
@@ -62,19 +81,20 @@ See [docs/ios.md](docs/ios.md). The Xcode project is in `ios/App`.
 - [docs/security.md](docs/security.md) — security design, self-attack phase and fixes
 - [docs/testing.md](docs/testing.md) — what was tested and how
 - [docs/sites.md](docs/sites.md) — web hosting details
-- [docs/screenshots](docs/screenshots) — desktop 1440x900 and phone 390x844 screenshots
+- [docs/screenshots.md](docs/screenshots.md) — desktop 1440x900 and phone 390x844 screenshots
+- [docs/ios.md](docs/ios.md) — iOS notes
 
 ## Project layout
 
 ```
 src/                 React + TypeScript web core (shared by web, Android, iOS, desktop)
-  lib/               db (IndexedDB), crypto (AES-GCM), providers (key detection), llm, llama (engines), models (catalog), store, strings, tools
-  screens/           Start, Chat, API Center, Local Brain, Rename, Settings
+  lib/               db (IndexedDB), crypto (Keystore/WebCrypto), sha256, providers, llm, llama (engines), models (catalog), store, strings, tools
+  screens/           Start, Chat, API Center, Local Brain, Rename, Settings, Lock
   components/        Avatar slot, Spinner, round bubble loading button
-android/             Capacitor Android project + native llama.cpp bridge (Java + JNI)
+android/             Capacitor Android project + native llama.cpp bridge (Java + JNI) + Keystore vault
 ios/                 Capacitor iOS Xcode project
 electron/            Electron main process (Windows/Linux)
 worker/              Cloudflare Worker that serves dist/ with strict security headers
-scripts/             llama.cpp Android build script, e2e flow test
-docs/                repos, security, testing, screenshots
+scripts/             llama.cpp Android build script, e2e flow test, security self-attack, icon generator
+docs/                repos, security, testing, screenshots, ios, sites
 ```
