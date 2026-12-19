@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { dbAll, dbDel, dbGet, dbPut, wipeAll } from './db';
-import { decryptSecret, encryptSecret, resetCryptoCache } from './crypto';
+import { decryptSecret, encryptSecret, hashPin, newSalt, resetCryptoCache, verifyPin } from './crypto';
 import { Provider, cleanKey, detectProvider, getProvider } from './providers';
 import { ChatMessage, chatWithProvider, testKey } from './llm';
 import { DEFAULT_APP_NAME, Strings, makeStrings, parseRenameIntent, validateName } from './strings';
@@ -56,6 +56,10 @@ interface StoreValue {
   runModelTest: (model: CatalogModel) => Promise<string>;
   setAvatar: (dataUrl: string | undefined) => Promise<void>;
   wipe: () => Promise<void>;
+  locked: boolean;
+  unlock: (pin: string) => Promise<boolean>;
+  lockNow: () => void;
+  setPin: (pin: string | null) => Promise<void>;
 }
 
 const Ctx = createContext<StoreValue | null>(null);
@@ -85,6 +89,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
   const [chatBusy, setChatBusy] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [locked, setLocked] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -111,6 +116,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (!st.appName) st.appName = DEFAULT_APP_NAME;
         setSettings(st);
         settingsRef.current = st;
+        if (st.pinHash && st.pinSalt) setLocked(true);
         const [k, c, ms] = await Promise.all([dbAll<ApiKeyRecord>('keys'), dbAll<ChatRecord>('chats'), dbAll<ModelState>('models')]);
         k.sort((a, b) => a.createdAt - b.createdAt);
         c.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -273,7 +279,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
       return next;
     });
-    // Persist from the latest state in the setter result on next tick.
     const cur = updated as ChatRecord | null;
     if (cur) await persistChat(cur);
     else {
@@ -289,7 +294,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       let chat = activeChat;
       if (!chat) chat = await addChat();
       const chatId = chat.id;
-      const via = `key`;
       const userMsg: ChatMsg = { role: 'user', content: text, ts: Date.now() };
       const baseChat: ChatRecord = { ...chat, title: chat.messages.length === 0 ? text.replace(/\s+/g, ' ').slice(0, 42) : chat.title, messages: [...chat.messages, userMsg], updatedAt: Date.now() };
       await updateChat(baseChat);
@@ -514,6 +518,35 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     window.location.reload();
   }, []);
 
+  // ---------- App lock (optional PIN) ----------
+
+  const unlock = useCallback(async (pin: string) => {
+    const st = settingsRef.current;
+    if (!st.pinHash || !st.pinSalt) {
+      setLocked(false);
+      return true;
+    }
+    const ok = await verifyPin(pin, st.pinSalt, st.pinHash);
+    if (ok) setLocked(false);
+    return ok;
+  }, []);
+
+  const lockNow = useCallback(() => {
+    if (settingsRef.current.pinHash) setLocked(true);
+  }, []);
+
+  const setPin = useCallback(async (pin: string | null) => {
+    const st = settingsRef.current;
+    if (!pin) {
+      const { pinHash: _h, pinSalt: _s, ...rest } = st;
+      await saveSettings(rest as AppSettings);
+      return;
+    }
+    const salt = newSalt();
+    const hash = await hashPin(pin, salt);
+    await saveSettings({ ...st, pinHash: hash, pinSalt: salt });
+  }, [saveSettings]);
+
   const value: StoreValue = {
     ready,
     settings,
@@ -553,6 +586,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     runModelTest,
     setAvatar,
     wipe,
+    locked,
+    unlock,
+    lockNow,
+    setPin,
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
