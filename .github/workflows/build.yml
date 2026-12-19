@@ -28,7 +28,7 @@ jobs:
           retention-days: 7
 
   android:
-    name: Android APK (native llama.cpp b4568)
+    name: Android APK (arm64-v8a + armeabi-v7a, native llama.cpp)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +51,7 @@ jobs:
         run: npm run build
       - name: Sync Capacitor Android
         run: npx cap sync android
-      - name: Build llama.cpp + JNI for Android
+      - name: Build llama.cpp + JNI for Android (arm64-v8a, armeabi-v7a)
         env:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/26.1.10909125
@@ -87,42 +87,124 @@ jobs:
       - name: Build debug APK
         working-directory: android
         run: gradle assembleDebug --no-daemon
+      - name: Verify native libraries in the APK
+        run: |
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libultron_llama.so" || true
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -q "lib/arm64-v8a/libultron_llama.so"
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -q "lib/armeabi-v7a/libultron_llama.so"
       - uses: actions/upload-artifact@v4
         with:
           name: Ultron-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
-      - name: Publish to the apk-latest release (main only)
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+      - name: Publish the APK to the apk-latest release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          VERSION=$(node -p "require('./package.json').version")
           gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --title "Ultron APK (latest)" --notes "Latest CI build of the Ultron debug APK." --prerelease
           gh release upload apk-latest android/app/build/outputs/apk/debug/app-debug.apk#Ultron-debug.apk --clobber
+          gh release edit apk-latest --title "Ultron APK v${VERSION} (latest)" --notes "Version ${VERSION}. Unsigned debug APK built by GitHub Actions from main (${GITHUB_SHA}). ABIs: arm64-v8a, armeabi-v7a. Native llama.cpp b4568 engine inside."
 
-  desktop:
-    name: Desktop (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            cmd: electron:build:linux
-            artifact: release/*.AppImage
-          - os: windows-latest
-            cmd: electron:build:win
-            artifact: release/*.exe
-    runs-on: ${{ matrix.os }}
+  ios:
+    name: iOS (unsigned xcarchive + Cap sync output, macOS runner)
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
       - run: npm install --no-audit --no-fund
-      - run: npm run ${{ matrix.cmd }}
+      - run: npm run build
+      - name: Cap sync iOS (copies the web build into the Xcode project)
+        run: npx cap sync ios
+      - name: Build unsigned archive
+        run: |
+          cd ios/App
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -archivePath "$GITHUB_WORKSPACE/release/App.xcarchive" \
+            archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" | tail -40
+      - name: Package unsigned outputs
+        run: |
+          mkdir -p release
+          cd release && zip -rq Ultron-ios-unsigned-xcarchive.zip App.xcarchive
+          cd "$GITHUB_WORKSPACE/ios/App/App" && zip -rq "$GITHUB_WORKSPACE/release/Ultron-ios-web-public.zip" public
+          ls -la "$GITHUB_WORKSPACE/release"
       - uses: actions/upload-artifact@v4
         with:
-          name: ultron-desktop-${{ matrix.os }}
-          path: ${{ matrix.artifact }}
-          if-no-files-found: warn
-          retention-days: 7
+          name: Ultron-ios-unsigned
+          path: |
+            release/Ultron-ios-unsigned-xcarchive.zip
+            release/Ultron-ios-web-public.zip
+          retention-days: 14
+      - name: Publish iOS output to the build-latest pre-release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-latest
+          name: Ultron build-latest (all platforms)
+          prerelease: true
+          body: CI outputs for Ultron: unsigned iOS xcarchive, Windows installer, Linux AppImage and .deb. The Android APK is on the apk-latest release.
+          files: |
+            release/Ultron-ios-unsigned-xcarchive.zip
+            release/Ultron-ios-web-public.zip
+
+  windows:
+    name: Windows installer (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-audit --no-fund
+      - run: npm run electron:build:win
+      - run: dir release
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ultron-windows
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish Windows installer to the build-latest pre-release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-latest
+          name: Ultron build-latest (all platforms)
+          prerelease: true
+          body: CI outputs for Ultron: unsigned iOS xcarchive, Windows installer, Linux AppImage and .deb. The Android APK is on the apk-latest release.
+          files: release/*.exe
+
+  linux:
+    name: Linux (.AppImage + .deb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-audit --no-fund
+      - run: npm run electron:build:linux
+      - run: ls -la release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ultron-linux
+          path: |
+            release/*.AppImage
+            release/*.deb
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish Linux builds to the build-latest pre-release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-latest
+          name: Ultron build-latest (all platforms)
+          prerelease: true
+          body: CI outputs for Ultron: unsigned iOS xcarchive, Windows installer, Linux AppImage and .deb. The Android APK is on the apk-latest release.
+          files: |
+            release/*.AppImage
+            release/*.deb
