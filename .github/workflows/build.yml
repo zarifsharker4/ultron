@@ -42,9 +42,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.2.1
-      - uses: android-actions/setup-android@v3
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools" "ndk;26.1.10909125" "cmake;3.22.1"
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools" "ndk;26.1.10909125" "cmake;3.22.1"
       - name: Install web dependencies
         run: npm install --no-audit --no-fund
       - name: Build web core
@@ -56,34 +57,8 @@ jobs:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/26.1.10909125
         run: bash scripts/build-llama-android.sh arm64-v8a armeabi-v7a
-      - name: Generate launcher icons if not in the repo
-        run: |
-          python3 - <<'PY'
-          import os
-          try:
-              from PIL import Image, ImageDraw
-          except Exception:
-              os.system("pip install --quiet pillow")
-              from PIL import Image, ImageDraw
-          BG=(10,5,7); RED=(200,30,45)
-          def icon(size, path):
-              if os.path.exists(path): return
-              os.makedirs(os.path.dirname(path), exist_ok=True)
-              im=Image.new("RGBA",(size,size),BG+(255,))
-              d=ImageDraw.Draw(im)
-              m=size//5
-              d.ellipse([m,m,size-m,size-m],fill=RED+(255,))
-              d.ellipse([m+size//10,m+size//10,size-m-size//10,size-m-size//10],fill=BG+(255,))
-              im.save(path)
-          res="android/app/src/main/res"
-          for dpi,s in [("mdpi",48),("hdpi",72),("xhdpi",96),("xxhdpi",144),("xxxhdpi",192)]:
-              icon(s, f"{res}/mipmap-{dpi}/ic_launcher.png")
-              icon(s, f"{res}/mipmap-{dpi}/ic_launcher_round.png")
-              icon(int(s*1.5), f"{res}/mipmap-{dpi}/ic_launcher_foreground.png")
-          if not os.path.exists(res+"/drawable/splash.png"):
-              os.makedirs(f"{res}/drawable", exist_ok=True)
-              icon(512, f"{res}/drawable/splash.png")
-          PY
+      - name: Generate icons (no binary icons in the GitHub mirror)
+        run: node scripts/gen-icon.cjs
       - name: Build debug APK
         working-directory: android
         run: gradle assembleDebug --no-daemon
@@ -159,6 +134,8 @@ jobs:
         with:
           node-version: 20
       - run: npm install --no-audit --no-fund
+      - name: Generate icons (no binary icons in the GitHub mirror)
+        run: node scripts/gen-icon.cjs
       - run: npm run electron:build:win
       - run: dir release
         shell: cmd
@@ -187,6 +164,8 @@ jobs:
         with:
           node-version: 20
       - run: npm install --no-audit --no-fund
+      - name: Generate icons (no binary icons in the GitHub mirror)
+        run: node scripts/gen-icon.cjs
       - run: npm run electron:build:linux
       - run: ls -la release
       - uses: actions/upload-artifact@v4
