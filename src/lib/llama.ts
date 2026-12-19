@@ -1,3 +1,4 @@
+// Small incremental SHA-256 (FIPS 180-4) lives in ./sha256.ts and is used after web/desktop downloads.
 // Local model runner.
 //  - Android/iOS (Capacitor): native llama.cpp bridge plugin "LlamaBridge".
 //  - Web / Electron: llama.cpp compiled to WebAssembly through @wllama/wllama.
@@ -193,9 +194,21 @@ export async function downloadModel(model: CatalogModel, onProgress: ProgressFn,
       signal,
       connections: 2,
     });
+    // Verify the downloaded file against the catalog SHA-256 before it can be loaded.
+    if (model.sha256 && model.sha256.length === 64) {
+      const blob: Blob | null = await engine.cacheManager.open(downloadSource(model)).catch(() => null);
+      if (!blob) throw new Error('The downloaded model could not be read back for verification.');
+      const { sha256Blob } = await import('./sha256');
+      const got = await sha256Blob(blob, (done) => onProgress({ loaded: done, total: blob.size }), signal);
+      if (got.toLowerCase() !== model.sha256.toLowerCase()) {
+        await engine.cacheManager.delete(downloadSource(model)).catch(() => undefined);
+        throw new Error('Checksum mismatch (SHA-256). The downloaded file is not the expected model and was deleted.');
+      }
+    }
   } catch (e) {
     if ((e as Error)?.name === 'AbortError') throw new Error('Download cancelled.');
-    throw new Error('Download failed: ' + readable(e));
+    const msg = readable(e);
+    throw new Error(msg.startsWith('Checksum mismatch') || msg.startsWith('The downloaded model') ? msg : 'Download failed: ' + msg);
   }
 }
 

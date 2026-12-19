@@ -7,6 +7,7 @@ import KeysScreen from './screens/Keys';
 import ModelsScreen from './screens/Models';
 import RenameScreen from './screens/Rename';
 import SettingsScreen from './screens/Settings';
+import LockScreen from './screens/Lock';
 
 function Icon({ name }: { name: string }) {
   const common = { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
@@ -112,6 +113,10 @@ function Shell() {
         <p>Starting {s.appName}...</p>
       </div>
     );
+  }
+
+  if (st.locked) {
+    return <LockScreen />;
   }
 
   return (
