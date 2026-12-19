@@ -30,6 +30,9 @@ jobs:
   android:
     name: Android APK (arm64-v8a + armeabi-v7a, native llama.cpp)
     runs-on: ubuntu-latest
+    env:
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,8 +47,14 @@ jobs:
           gradle-version: 8.2.1
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools" "ndk;26.1.10909125" "cmake;3.22.1"
+          SDK="$ANDROID_SDK_ROOT"
+          if [ ! -d "$SDK/cmdline-tools" ]; then
+            SDK=$(dirname "$(dirname "$(find /usr/local/lib/android /opt /usr/lib/android-sdk -maxdepth 5 -name sdkmanager 2>/dev/null | head -1)")")
+          fi
+          SDKM=$(find "$SDK" -maxdepth 4 -name sdkmanager -type f 2>/dev/null | sort | tail -1)
+          echo "sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" "platform-tools" "ndk;26.1.10909125" "cmake;3.22.1" | tail -5
       - name: Install web dependencies
         run: npm install --no-audit --no-fund
       - name: Build web core
@@ -84,7 +93,7 @@ jobs:
 
   ios:
     name: iOS (unsigned xcarchive + Cap sync output, macOS runner)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

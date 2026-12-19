@@ -2,14 +2,16 @@ module.exports = {
   appId: 'com.zarif.ultron',
   productName: 'Ultron',
   copyright: 'Ultron',
+  extraMetadata: {
+    main: 'electron/main.cjs',
+    homepage: 'https://github.com/zarifsharker4/ultron',
+    author: { name: 'Zarif', email: 'zarif@ultron.local' },
+  },
   directories: {
     output: 'release',
     buildResources: 'build',
   },
   files: ['dist/**/*', 'electron/**/*', 'build/icon.png', 'package.json'],
-  extraMetadata: {
-    main: 'electron/main.cjs',
-  },
   linux: {
     target: ['AppImage', 'deb'],
     category: 'Utility',
