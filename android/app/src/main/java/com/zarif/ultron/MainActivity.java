@@ -1,6 +1,8 @@
 package com.zarif.ultron;
 
+import android.content.Intent;
 import android.graphics.Bitmap;
+import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Bundle;
 import android.webkit.SslErrorHandler;
@@ -19,6 +21,17 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LlamaBridgePlugin.class);
         super.onCreate(savedInstanceState);
         hardenWebView();
+    }
+
+    private static boolean isAllowedExternal(String url) {
+        String[] hosts = {
+            "https://github.com/",
+            "https://objects.githubusercontent.com/",
+            "https://huggingface.co/",
+            "https://ultron-g9ekwu.freebuff.site/"
+        };
+        for (String h : hosts) if (url.startsWith(h)) return true;
+        return false;
     }
 
     /** Hardened WebView: no file access, no mixed content, no debugging, strict TLS. */
@@ -49,9 +62,17 @@ public class MainActivity extends BridgeActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl() == null ? "" : request.getUrl().toString();
-                // The app never navigates away. Only http(s) links to outside pages are refused here too.
+                // The app never navigates away inside the WebView.
                 if (url.startsWith("https://localhost") || url.startsWith("file:///android_asset/")) {
                     return capClient.shouldOverrideUrlLoading(view, request);
+                }
+                // Known outside links (APK download, model pages) open in the device browser.
+                if (isAllowedExternal(url)) {
+                    try {
+                        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                    } catch (Exception ignored) { }
                 }
                 return true;
             }

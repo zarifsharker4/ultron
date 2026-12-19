@@ -5,6 +5,24 @@ import { Avatar } from '../components/Avatar';
 import { formatBytes } from '../lib/models';
 
 const VERSION = '1.0.0';
+const REPO = 'zarifsharker4/ultron';
+
+function cmpVer(a: string, b: string): number {
+  const x = a.split('.').map((n) => parseInt(n, 10) || 0);
+  const y = b.split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+  }
+  return 0;
+}
+
+interface UpdateState {
+  state: 'idle' | 'busy' | 'done' | 'err';
+  latest?: string;
+  url?: string;
+  newer?: boolean;
+  note?: string;
+}
 
 export default function SettingsScreen() {
   const st = useStore();
@@ -14,6 +32,51 @@ export default function SettingsScreen() {
   const [wipeWord, setWipeWord] = useState('');
   const [avatarErr, setAvatarErr] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const [upd, setUpd] = useState<UpdateState>({ state: 'idle' });
+  const [pin1, setPin1] = useState('');
+  const [pin2, setPin2] = useState('');
+  const [pinErr, setPinErr] = useState('');
+  const pinOn = !!settings.pinHash;
+
+  const checkUpdates = async () => {
+    setUpd({ state: 'busy' });
+    try {
+      const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=20`, {
+        headers: { Accept: 'application/vnd.github+json' },
+        cache: 'no-store',
+      });
+      if (!res.ok) throw new Error('GitHub returned HTTP ' + res.status);
+      const rels = (await res.json()) as Array<{ tag_name?: string; name?: string; body?: string; assets?: Array<{ name: string; browser_download_url: string }> }>;
+      const apkRel = Array.isArray(rels) ? rels.find((r) => Array.isArray(r.assets) && r.assets.some((a) => /\.apk$/i.test(a.name))) : undefined;
+      if (!apkRel) throw new Error('No APK asset in the latest releases yet.');
+      const asset = (apkRel.assets || []).find((a) => /\.apk$/i.test(a.name))!;
+      const text = `${apkRel.name || ''} ${apkRel.body || ''}`;
+      const m = text.match(/v?(\d+\.\d+\.\d+)/);
+      const latest = m ? m[1] : apkRel.tag_name || 'latest';
+      const newer = m ? cmpVer(m[1], VERSION) > 0 : false;
+      setUpd({ state: 'done', latest, url: asset.browser_download_url, newer });
+    } catch (e) {
+      setUpd({ state: 'err', note: (e as Error)?.message || 'network error' });
+    }
+  };
+
+  const savePin = async () => {
+    if (!/^\d{4,8}$/.test(pin1) || pin1 !== pin2) {
+      setPinErr(s.lockPinBad);
+      return;
+    }
+    setPinErr('');
+    await st.setPin(pin1);
+    setPin1('');
+    setPin2('');
+    st.toast(s.lockPinOn, 'ok');
+  };
+
+  const removePin = async () => {
+    await st.setPin(null);
+    setPinErr('');
+    st.toast(s.lockPinOff, 'ok');
+  };
 
   useEffect(() => {
     storageEstimate().then(setUsage);
@@ -124,6 +187,71 @@ export default function SettingsScreen() {
             <li><kbd>Esc</kbd> — stop the answer</li>
           </ul>
         </details>
+      </section>
+
+      <section className="card updates-card">
+        <h2>{s.updatesTitle}</h2>
+        <div className="stat-grid">
+          <div className="stat">
+            <span className="muted small">{s.updatesCurrent}</span>
+            <strong>{VERSION}</strong>
+          </div>
+          <div className="stat wide">
+            <span className="muted small">{s.updatesLatest}</span>
+            <strong>
+              {upd.state === 'done' ? `${upd.latest} — ${upd.newer ? s.updatesAvailable : s.updatesUpToDate}` : upd.state === 'busy' ? s.updatesChecking : upd.state === 'err' ? `${s.updatesFailed} ${upd.note || ''}` : '—'}
+            </strong>
+          </div>
+        </div>
+        <div className="row-actions">
+          <button className="btn small" onClick={checkUpdates} disabled={upd.state === 'busy'}>
+            {upd.state === 'busy' ? s.updatesChecking : s.updatesCheck}
+          </button>
+          {upd.url && (
+            <a className="btn small primary" href={upd.url} target="_blank" rel="noopener noreferrer">
+              {s.updatesDownload}
+            </a>
+          )}
+        </div>
+        <p className="muted small">Reads the releases of github.com/{REPO} and opens the APK asset from the apk-latest release.</p>
+      </section>
+
+      <section className="card lock-card-settings">
+        <h2>{s.lockPinSection}</h2>
+        <p className="muted small">{s.lockPinNote}</p>
+        <div className="stat-grid">
+          <div className="stat wide">
+            <span className="muted small">Status</span>
+            <strong>{pinOn ? 'ON' : 'OFF'}</strong>
+          </div>
+        </div>
+        {!pinOn ? (
+          <div className="pin-form">
+            <label className="field">
+              <span>{s.lockPinNew}</span>
+              <input type="password" inputMode="numeric" maxLength={8} value={pin1} onChange={(e) => setPin1(e.target.value.replace(/\D/g, ''))} autoComplete="off" />
+            </label>
+            <label className="field">
+              <span>{s.lockPinConfirm}</span>
+              <input type="password" inputMode="numeric" maxLength={8} value={pin2} onChange={(e) => setPin2(e.target.value.replace(/\D/g, ''))} autoComplete="off" />
+            </label>
+            <div className="row-actions">
+              <button className="btn small primary" onClick={savePin} disabled={!pin1 || !pin2}>
+                {s.lockPinSet}
+              </button>
+            </div>
+            {pinErr && <div className="error-box">{pinErr}</div>}
+          </div>
+        ) : (
+          <div className="row-actions">
+            <button className="btn small" onClick={() => st.lockNow()}>
+              {s.lockNow}
+            </button>
+            <button className="btn small danger" onClick={removePin}>
+              {s.lockPinRemove}
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="card danger-card">
