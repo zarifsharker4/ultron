@@ -88,7 +88,8 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --title "Ultron APK (latest)" --notes "Latest CI build of the Ultron debug APK." --prerelease
-          gh release upload apk-latest android/app/build/outputs/apk/debug/app-debug.apk#Ultron-debug.apk --clobber
+          cp android/app/build/outputs/apk/debug/app-debug.apk Ultron-debug.apk
+          gh release upload apk-latest Ultron-debug.apk --clobber
           gh release edit apk-latest --title "Ultron APK v${VERSION} (latest)" --notes "Version ${VERSION}. Unsigned debug APK built by GitHub Actions from main (${GITHUB_SHA}). ABIs: arm64-v8a, armeabi-v7a. Native llama.cpp b4568 engine inside."
 
   ios:
