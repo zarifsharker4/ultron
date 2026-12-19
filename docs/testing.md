@@ -1,8 +1,38 @@
 # Testing report
 
+## Pass 2 (UI redesign, security fixes, CI) — added at the top
+
+| Check | Result |
+|-------|--------|
+| TypeScript `npx tsc --noEmit` | Pass, 0 errors |
+| Web build `npx vite build` | Pass |
+| Android Java compile (`gradle compileDebugJavaWithJavac`, after `npx cap sync android`) | Pass (new Keystore vault + external-link code compiles) |
+| Flow test `scripts/e2e/flow.cjs` (redesigned UI, 1440x900 and 390x844) | Pass, no page errors, no horizontal overflow on every screen, fresh screenshots written to `docs/screenshots/` |
+| PIN lock | Pass: set PIN, Lock now shows lock screen, wrong PIN shows "Wrong PIN.", right PIN unlocks, reload asks PIN again, turn off works |
+| Update check | Pass: `api.github.com` request made with no CSP error; before the CI run the card said "No APK asset in the latest releases yet." (correct, honest state) |
+| SHA-256 (browser path) | Pass: `src/lib/sha256.ts` matches Node `crypto` on 10 random sizes, incremental updates and Blob mode |
+| Security self-attack on fresh snapshot (`tmp/attack`, port 3200) | Pass 11 / 11 |
+| CI workflow (`.github/workflows/build.yml`), run 40 on `26280fe` | **All 5 jobs pass**: web, Android APK, iOS unsigned archive, Windows .exe, Linux AppImage + .deb |
+
+Pass 2 honest test gaps: Keystore encrypt/decrypt, a full browser SHA-256 verify of a 0.5B+ model, the
+APK install/offline run, the Windows installer and the unsigned iOS archive were not executed on real
+targets here (no device, no Mac, VM disk quota). Everything that could run in the VM is listed above.
+
 All browser tests ran in headless Chromium (Playwright 1.49) on a build of the final source.
 Test scripts are in `scripts/e2e/flow.cjs` and `scripts/security/attack.cjs` (they need Playwright
 installed separately; it is not a project dependency).
+
+## CI results (GitHub Actions run 40, commit 26280fe)
+
+| Job | Result | Output |
+|-----|--------|--------|
+| Web core (typecheck + build) | Pass | artifact `ultron-web-dist` |
+| Android APK (arm64-v8a + armeabi-v7a, llama.cpp) | Pass | `Ultron-debug.apk` (26,767,301 bytes, both ABI `.so` verified inside) uploaded to release `apk-latest` |
+| iOS (unsigned xcarchive, macos-latest) | Pass | `Ultron-ios-unsigned-xcarchive.zip` (11.6 MB) + `Ultron-ios-web-public.zip` on release `build-latest` |
+| Windows installer (.exe) | Pass | `Ultron-1.0.0-win-x64-setup.exe` (93.1 MB) on `build-latest` |
+| Linux (.AppImage + .deb) | Pass | `Ultron-1.0.0-linux-x86_64.AppImage` (125.6 MB) + `Ultron-1.0.0-linux-amd64.deb` (80.2 MB) on `build-latest` |
+
+These artifacts were built by CI; they were not installed or launched here (no device, Mac or Windows).
 
 ## 1. Build checks
 

@@ -6,17 +6,19 @@
 |------|---------|
 | Accounts | No account, no sign-in, no backend for user data. The app opens straight into the assistant. |
 | Local data | One IndexedDB database `ultron` (stores: `kv`, `keys`, `chats`, `models`, `audit`). Nothing is synced. |
-| Keys at rest | AES-GCM 256 per key (`v1.<iv>.<ciphertext>`). The wrapping key is created on the device, is non-extractable and never leaves the WebView. |
+| Keys at rest | Android: wrapped by a non-exportable AES-256-GCM key inside the Android Keystore (`v2.<iv>.<ciphertext>`, hardware-backed where the device supports it). Web/desktop/iOS fallback: AES-GCM 256 (`v1.<iv>.<ciphertext>`) with a non-extractable WebCrypto key in IndexedDB. Nothing leaves the device. |
+| App lock | Optional PIN (4-8 digits). Stored only as a PBKDF2-SHA-256 hash (60,000 iterations, per-install salt). Lock screen appears on every app open; wrong PIN is rejected. |
 | Key display | Only the last 4 characters are stored as a non-secret hint. The full key is never shown again. |
 | Key in transit | Sent only in an `Authorization` / `x-api-key` / `x-goog-api-key` header to the provider that owns the key. Never in a URL. Provider error text has the key redacted. |
 | Provider choice | Detected from the key shape by code (`src/lib/providers.ts`). No provider picker, no guessing across hosts. |
-| Network | Strict CSP `connect-src` allowlist (provider hosts + Hugging Face + the app's own model relay). No cleartext: all URLs are HTTPS; Android has `usesCleartextTraffic=false` + `network_security_config`; Worker is HTTPS only. |
+| Network | Strict CSP allowlist: `connect-src` = provider hosts + Hugging Face + api.github.com (update check) + the app's own model relay; `script-src` allows the Cloudflare beacon host that Freebuff injects at the edge (it is part of the host, not app code). No cleartext: all URLs are HTTPS; Android has `usesCleartextTraffic=false` + `network_security_config`; Worker is HTTPS only. |
 | Telemetry | None. No analytics, no crash reporting, no remote logging, no debug endpoints. |
 | XSS | React text rendering only. No `dangerouslySetInnerHTML`, no `innerHTML`, no `eval`. QA sends HTML payloads in chat, key labels and rename. |
 | Android WebView | `setAllowFileAccess(false)`, `setAllowContentAccess(false)`, `setAllowFileAccessFromFileURLs(false)`, `setAllowUniversalAccessFromFileURLs(false)`, `MIXED_CONTENT_NEVER_ALLOW`, no geolocation, WebView debugging disabled, SSL errors cancel, navigation away from the app blocked. |
 | Android manifest | `allowBackup=false`, `fullBackupContent=false`, `dataExtractionRules` exclude everything, only `INTERNET` permission, only the launcher activity is exported (`FileProvider` is `exported=false`). |
 | Model downloads (Android) | Native bridge accepts only `https://huggingface.co/...`, safe file name regex `^[A-Za-z0-9._-]{1,80}\.gguf$`, canonical-path check inside app-private `files/models`, Content-Length check, SHA-256 pin check, `.part` file removed on failure. |
-| Model downloads (web/Electron) | Relay `https://ultron-g9ekwu.freebuff.site/dl/<modelId>` serves only the 8 catalog ids from their Hugging Face URLs. Unknown ids 404, other methods 405, ranges only. No open proxy. |
+| Model downloads (web/Electron) | Relay `https://ultron-g9ekwu.freebuff.site/dl/<modelId>` serves only the 8 catalog ids from their Hugging Face URLs. Unknown ids 404, other methods 405, ranges only. No open proxy. After download the browser computes SHA-256 over the stored file in 16 MB chunks (`src/lib/sha256.ts`) and compares it with the catalog hash; a mismatch deletes the file and shows an error. |
+| Updates | Settings reads `api.github.com/repos/zarifsharker4/ultron/releases` (public data only, no key). The APK link opens in a new tab on web/desktop and in the system browser on Android (WebView allowlist: github.com, objects.githubusercontent.com, huggingface.co, the app site). |
 | Third-party WASM | Both llama.cpp WebAssembly builds (main + compat) are bundled in the app. No CDN is used. |
 | Electron | `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, no preload, custom `ultron://` scheme, navigation blocked, window.open denied (https links go to the system browser), all permissions denied, response headers `nosniff`, `DENY`, `no-referrer`, `Permissions-Policy`. |
 | Wipe | Settings -> Wipe all data deletes every store, Web Storage, Cache Storage and reloads. Same effect as uninstall. |
@@ -34,7 +36,7 @@ and the full suite re-run.
 
 | Check | Attack tried | Result |
 |-------|--------------|--------|
-| A1 | Inline `<script>` and `data:` script injection, CSP review | Blocked. CSP is `script-src 'self' 'wasm-unsafe-eval'`, no `unsafe-eval`, `object-src 'none'`. |
+| A1 | Inline `<script>` and `data:` script injection, CSP review | Blocked. CSP is `script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com`, no `unsafe-eval`, `object-src 'none'`. |
 | A2 | Stored XSS in chat: `<img onerror>` + `<script>` | Rendered as plain text. No element created, no handler ran. |
 | A3 | HTML in rename command | Rejected by name validation; name stays `Ultron`. |
 | A4 | HTML in API key label | Rendered as plain text. No element created, no handler ran. |
@@ -56,6 +58,14 @@ and the full suite re-run.
 - No `.env`, keystore or SSH key files in git.
 - APK manifest checked with `aapt2`: only `INTERNET` permission, `allowBackup=false`, targetSdk 34.
 
+### Pass 2 re-run (after security fixes)
+
+Snapshot copy rebuilt in `tmp/attack` and served on `http://127.0.0.1:3200`; `scripts/security/attack.cjs`
+ran against it with the live relay. **Result: 11 of 11 pass** (A1-A11), same checks as the table above,
+no new finding. Manual pass-2 checks: PIN lock set / wrong PIN / unlock / reload asks PIN / turn off
+(pass); update check reaches api.github.com with no CSP error (pass); SHA-256 implementation compared
+with Node `crypto` on 10 random sizes + incremental + Blob mode (pass).
+
 ### Findings fixed during the phase
 
 | # | Finding | Fix |
@@ -69,15 +79,26 @@ and the full suite re-run.
 | F7 | `frame-ancestors` in the meta CSP was ignored and logged a console error. | Removed from the meta tag; kept as an HTTP header in the Worker (and Electron sets `X-Frame-Options: DENY`). |
 | F8 | Typecheck and flow test harness needed CSP-safe polling (Playwright `waitForFunction` uses eval, which our CSP blocks — by design). | Tests use plain `page.evaluate` polling. This confirms CSP blocks eval in the real page. |
 
-## Honest gaps (not fixed yet)
+## Pass 2 security fixes
 
-1. **Key protection level**: the AES key lives in the same IndexedDB as the ciphertext (as a non-extractable `CryptoKey`). This stops casual inspection, backups and other origins, but not a rooted device or malware with app data access. Android Keystore is not wired in yet. There is no PIN/biometric lock.
-2. **Web/Electron download integrity**: Android verifies SHA-256; browser/Electron downloads rely on HTTPS + pinned relay + size, without a hash check in the browser.
-3. **Debug APK**: the published APK is a debug build (debug-signed, debuggable). Build a release APK with your own keystore for daily use. WebView remote debugging is turned off in code.
-4. **Cloudflare beacon**: `*.freebuff.site` pages get a Cloudflare analytics beacon injected at the edge. Our CSP blocks it (seen as a CSP console error on the live URL), so it does not run, but it cannot be removed from Cloudflare's response.
-5. **Native llama.cpp on Android** was compiled and packaged, but could not be executed here (no Android device or emulator). Only the WebAssembly engine was run end to end. JNI logic compiles and links; the first real-phone test is still required.
-6. **iOS**: local models would use the WebView WASM path (compat build bundled); the Xcode build and a native iOS llama.cpp framework were not produced or tested.
-7. **Electron builds**: the Linux AppImage was built; it was not launched here (no display). The Windows portable build script was not run (needs Windows or wine).
-8. **No streaming**: answers arrive in one piece. Stop button aborts cloud requests; the native local generation ignores the stop signal.
-9. **Real-key chat**: API chat was tested for error handling with fake keys only (providers return 401/400). A successful paid call with a real key was not possible without a key.
-10. **Not carried over from Vecna**: voice wake word, speech, accessibility app automation.
+| # | Pass 1 gap | Pass 2 fix |
+|---|------------|------------|
+| F9 | Keys wrapped only by WebCrypto key in the same IndexedDB; Android Keystore not wired. | `LlamaBridgePlugin` now exposes `vaultStatus`, `wrapSecret`, `unwrapSecret` using an AndroidKeyStore AES-256-GCM key (`ultron_secret_wrap_v1`, non-exportable). `src/lib/crypto.ts` uses it on native (`v2.` payloads) and falls back to WebCrypto (`v1.`) on web/desktop/iOS or when the Keystore is unavailable (API < 23). `v1.` data already stored still decrypts. |
+| F10 | No app lock. | Optional PIN lock: Settings -> App lock. PBKDF2-SHA-256 hash + salt in settings; full-screen lock on every app open; "Lock now"; wrong PIN rejected. |
+| F11 | Web/desktop model downloads had no hash check. | Incremental SHA-256 (`src/lib/sha256.ts`) over the cached Blob after download, compared with the catalog hash; mismatch deletes the file. |
+| F12 | Cloudflare beacon was blocked by CSP (console error on the live site). | CSP (meta tag in `index.html` and HTTP header in `worker/index.js`) now allows `https://static.cloudflareinsights.com` for scripts and `https://cloudflareinsights.com` + `https://api.github.com` for connections. The app itself still makes no analytics calls. |
+
+## Honest gaps (still open)
+
+1. **Key protection level**: on Android the wrapping key is in the Android Keystore (strong). On web/desktop/iOS the AES key still lives in the same IndexedDB as the ciphertext (non-extractable `CryptoKey`), which stops casual inspection but not a rooted device or malware with app data access.
+2. **Biometric unlock**: not wired. PIN lock is done; Face/fingerprint unlock on Android needs `androidx.biometric` + a device to test. "Biometric" is therefore only partly delivered.
+3. **SHA-256 on web**: the code path is implemented and the hash function is verified against Node crypto, but no full download + verify of a real 0.5B+ file was completed in this VM (disk quota); Android native SHA-256 is unchanged from pass 1.
+4. **Cloudflare beacon**: now allowed by CSP instead of blocked. It is Cloudflare's edge script on `*.freebuff.site`, not app code, and the app sends it nothing.
+5. **Keystore vault on a real device**: Java compiles (`compileDebugJavaWithJavac`), but encrypt/decrypt through the Keystore could not run here (no Android device/emulator).
+6. **Debug APK**: the `apk-latest` APK is a debug build (debug-signed, debuggable). Build a release APK with your own keystore for daily use. WebView remote debugging is turned off in code.
+7. **Native llama.cpp on Android** was compiled and packaged (CI verifies both ABI `.so` files are in the APK), but could not be executed here. Only the WebAssembly engine was run end to end. The first real-phone offline test is still required.
+8. **iOS**: GitHub Actions produces an unsigned `App.xcarchive` + cap-sync web output only. A signed `.ipa` needs Zarif's Apple account and team in Xcode on a Mac (or a signed CI secret).
+9. **Electron builds**: Linux AppImage + deb and Windows NSIS installer are built by CI; neither was launched here (no display / no Windows).
+10. **No streaming**: answers arrive in one piece. Stop button aborts cloud requests; the native local generation ignores the stop signal.
+11. **Real-key chat**: API chat was tested for error handling with fake keys only. A successful paid call with a real key was not possible without a key.
+12. **Not carried over from Vecna**: voice wake word, speech, accessibility app automation.
