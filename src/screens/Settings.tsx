@@ -4,7 +4,7 @@ import { storageEstimate } from '../lib/db';
 import { Avatar } from '../components/Avatar';
 import { formatBytes } from '../lib/models';
 
-const VERSION = '1.1.0';
+const VERSION = '2.0.0';
 const REPO = 'zarifsharker4/ultron';
 
 function cmpVer(a: string, b: string): number {
@@ -123,8 +123,50 @@ export default function SettingsScreen() {
 
   const modelCount = Object.values(installed).filter((m) => m.downloaded).length;
 
+  const [featureQuery, setFeatureQuery] = useState('');
+  const featureList = [
+    { name: 'Chat', desc: 'Send, stop, retry and copy messages.', action: () => st.setScreen('chat'), label: 'Open' },
+    { name: 'API Center', desc: 'Add, test, enable and remove API keys.', action: () => st.setScreen('keys'), label: 'Open' },
+    { name: 'Local Brain', desc: 'Download and run local GGUF models.', action: () => st.setScreen('models'), label: 'Open' },
+    { name: 'Rename assistant', desc: 'Change the assistant name everywhere.', action: () => st.setScreen('rename'), label: 'Open' },
+    { name: 'Streaming replies', desc: 'Token-by-token answers with stop and retry.', action: () => st.setScreen('chat'), label: 'Open' },
+    { name: 'Safe Markdown', desc: 'Bold, lists, code blocks and links without raw HTML.', action: () => st.setScreen('chat'), label: 'Open' },
+    { name: 'Chat search', desc: 'Search chat titles and message text.', action: () => st.setScreen('chat'), label: 'Open' },
+    { name: 'Chat export and import', desc: 'Backup chats as JSON. Keys are never included.', action: () => window.scrollTo(0, document.body.scrollHeight), label: 'Below' },
+    { name: 'Web search tool', desc: 'Use /search question in chat (no API key).', action: () => st.setScreen('chat'), label: 'Open' },
+    { name: 'Screen capture (web)', desc: 'Share a tab or screen where the browser allows it.', action: () => st.toast('Use your browser share prompt when asked.', 'info'), label: 'Note' },
+    { name: 'Voice input', desc: 'Use the browser microphone button in chat if available.', action: () => st.setScreen('chat'), label: 'Open' },
+    { name: 'Model download', desc: 'Download, pause, resume and delete models.', action: () => st.setScreen('models'), label: 'Open' },
+    { name: 'Updates', desc: 'Check the latest GitHub release.', action: () => window.scrollTo(0, document.body.scrollHeight), label: 'Below' },
+    { name: 'App lock (PIN)', desc: 'Optional PIN lock, off by default.', action: () => window.scrollTo(0, document.body.scrollHeight), label: 'Below' },
+    { name: 'Wipe data', desc: 'Delete everything on this device.', action: () => window.scrollTo(0, document.body.scrollHeight), label: 'Below' },
+    { name: 'Crash recovery', desc: 'Boot error screen and React error boundary.', action: () => st.toast('Built in. No setup needed.', 'info'), label: 'Built in' },
+    { name: 'Privacy', desc: 'No account, no telemetry, keys encrypted at rest.', action: () => st.toast('No account is used.', 'info'), label: 'Built in' },
+  ];
+  const featureFiltered = featureQuery.trim()
+    ? featureList.filter((f) => (f.name + ' ' + f.desc).toLowerCase().includes(featureQuery.trim().toLowerCase()))
+    : featureList;
+
   return (
     <div className="screen settings-screen">
+      <section className="card">
+        <h2>Feature list</h2>
+        <p className="muted small">Every feature in the app. Search to find one fast.</p>
+        <input value={featureQuery} onChange={(e) => setFeatureQuery(e.target.value)} placeholder="Search features..." aria-label="Search features" autoComplete="off" />
+        <div className="feature-list" style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {featureFiltered.map((f) => (
+            <div key={f.name} className="feature-row" style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'space-between', border: '1px solid var(--line-soft)', padding: '8px 10px' }}>
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ fontSize: '0.82rem' }}>{f.name}</strong>
+                <p className="muted small" style={{ margin: 0 }}>{f.desc}</p>
+              </div>
+              <button className="btn small" onClick={f.action}>{f.label}</button>
+            </div>
+          ))}
+          {featureFiltered.length === 0 && <p className="muted small">No feature matches.</p>}
+        </div>
+      </section>
+
       <section className="card">
         <h2>{s.settingsAvatar}</h2>
         <div className="avatar-row">

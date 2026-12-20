@@ -4,6 +4,7 @@ import { Avatar, BubbleButton, Spinner } from '../components/Avatar';
 import Markdown from '../components/Markdown';
 import { getCatalogModel } from '../lib/models';
 import { ChatRecord } from '../lib/types';
+import { captureScreen, screenSupported } from '../lib/screen';
 
 export default function ChatScreen() {
   const st = useStore();
@@ -15,6 +16,8 @@ export default function ChatScreen() {
   const [renameText, setRenameText] = useState('');
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -104,6 +107,50 @@ export default function ChatScreen() {
     const t = renameText.trim();
     setRenaming(null);
     if (t) await st.renameChat(id, t);
+  };
+
+  const toggleVoice = () => {
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      st.toast('Voice input is not available in this browser.', 'err');
+      return;
+    }
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const rec = new SR();
+    rec.lang = navigator.language || 'en-US';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (ev: any) => {
+      const t = ev?.results?.[0]?.[0]?.transcript;
+      if (t) setText((prev) => (prev ? prev + ' ' + t : t));
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+      setListening(true);
+    } catch {
+      st.toast('Could not start voice input.', 'err');
+    }
+  };
+
+  const captureNow = async () => {
+    if (!screenSupported()) {
+      st.toast('Screen sharing is not available in this browser.', 'err');
+      return;
+    }
+    try {
+      const cap = await captureScreen();
+      await st.sendMessage(`I shared my screen (${cap.width}x${cap.height}). Please ask me what you want to know about it.`);
+      st.toast('Screen captured.', 'ok');
+    } catch (e) {
+      st.toast((e as Error)?.message || 'Screen capture failed.', 'err');
+    }
   };
 
   const historyPane = (
@@ -196,6 +243,11 @@ export default function ChatScreen() {
             {brainLabel}
           </span>
           <div className="spacer" />
+          {screenSupported() && (
+            <button className="btn ghost small" onClick={() => void captureNow()} disabled={chatBusy} title="Share screen (browser consent)">
+              Screen
+            </button>
+          )}
           {!chatBusy && hasUser && (
             <button className="btn ghost small" onClick={() => st.regenerate()} title={s.chatRegenerate}>
               {s.chatRegenerate}
@@ -294,6 +346,9 @@ export default function ChatScreen() {
         </div>
 
         <div className="composer">
+          <button className="btn ghost small" onClick={toggleVoice} disabled={chatBusy} title="Voice input" aria-label="Voice input">
+            {listening ? 'Stop' : 'Mic'}
+          </button>
           <textarea
             id="composer"
             ref={inputRef}
