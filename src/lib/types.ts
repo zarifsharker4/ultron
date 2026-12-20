@@ -5,7 +5,7 @@ export interface ApiKeyRecord {
   hint?: string;
   provider: string;
   model: string;
-  /** Encrypted key: v1.<iv>.<ciphertext> (WebCrypto) or v2.<iv>.<ciphertext> (Android Keystore). */
+  /** AES-GCM encrypted key, format v1.<iv>.<ciphertext>. */
   cipher: string;
   enabled: boolean;
   createdAt: number;
@@ -20,6 +20,8 @@ export interface ChatMsg {
   ts: number;
   via?: string;
   error?: boolean;
+  /** True while the reply is still streaming in. Never stored as true. */
+  streaming?: boolean;
 }
 
 export interface ChatRecord {
