@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { storageEstimate } from '../lib/db';
 import { useStore } from '../lib/store';
 import { CATALOG, CatalogModel, fitFor, formatBytes, isPhonePlatform, recommendModel } from '../lib/models';
 import { Spinner } from '../components/Avatar';
@@ -8,6 +9,12 @@ export default function ModelsScreen() {
   const { s, device, engine, installed, progress, busy, modelErrors, settings } = st;
   const [testOut, setTestOut] = useState<Record<string, string>>({});
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [storage, setStorage] = useState({ usage: 0, quota: 0 });
+  const storedBytes = useMemo(() => Object.values(installed).filter((m) => m.downloaded).reduce((a, m) => a + (m.bytes || 0), 0), [installed]);
+
+  useEffect(() => {
+    storageEstimate().then(setStorage).catch(() => undefined);
+  }, [installed, busy]);
 
   const recommended = useMemo(() => recommendModel(device.ramMb, isPhonePlatform(device.platform)), [device]);
   const ordered = useMemo(() => {
@@ -54,6 +61,17 @@ export default function ModelsScreen() {
         <p className="muted small">
           {s.modelsSub} {s.modelsRecommended}: <strong>{recommended.name}</strong> ({recommended.quant}, {formatBytes(recommended.sizeBytes)}).
         </p>
+        <div className="model-storage small">
+          <span>
+            {s.modelsStorage}: <strong>{formatBytes(storedBytes)}</strong>
+          </span>
+          {storage.quota > 0 && (
+            <span>
+              {s.modelsFreeSpace}: <strong>{formatBytes(Math.max(0, storage.quota - storage.usage))}</strong>
+            </span>
+          )}
+          <span className="muted">{s.modelsResume}</span>
+        </div>
         {engine === 'none' && <div className="error-box">{s.modelsNeedWasm}</div>}
       </section>
 
