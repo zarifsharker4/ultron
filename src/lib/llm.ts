@@ -1,5 +1,6 @@
 // Talks to the chosen cloud provider only. The API key goes in a request
 // header to that provider. It is never logged, stored or sent anywhere else.
+// Streaming uses Server-Sent Events (SSE) for OpenAI-compatible, Anthropic and Gemini APIs.
 
 import { Provider, getProvider } from './providers';
 
@@ -71,78 +72,186 @@ export async function testKey(providerId: string, apiKey: string, signal?: Abort
   return count > 0 ? `Key works. ${count} models visible.` : 'Key works.';
 }
 
-/** Sends one chat request and returns the assistant text. */
-export async function chatWithProvider(
-  providerId: string,
-  model: string,
-  apiKey: string,
-  messages: ChatMessage[],
-  opts: { maxTokens?: number; temperature?: number; signal?: AbortSignal } = {},
-): Promise<string> {
-  const p = getProvider(providerId);
-  if (!p) throw new LlmError('Unknown provider for this key.');
-  if (!model) throw new LlmError('No model set for this key. Open the API center and pick a model.');
-  const maxTokens = opts.maxTokens ?? 1024;
-  const temperature = opts.temperature ?? 0.7;
+interface RequestPlan {
+  url: string;
+  body: Record<string, unknown>;
+  stream: boolean;
+}
+
+function planRequest(p: Provider, model: string, messages: ChatMessage[], opts: { stream: boolean; maxTokens: number; temperature: number }): RequestPlan {
   const sys = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
   const convo = messages.filter((m) => m.role !== 'system');
-
-  let url = p.baseUrl + p.chatPath;
-  let body: Record<string, unknown>;
-  let method = 'POST';
-
-  if (p.api === 'openai' || p.api === 'anthropic') {
-    url = p.baseUrl + p.chatPath;
-    method = 'POST';
-  }
-
+  const { stream, maxTokens, temperature } = opts;
   if (p.api === 'openai') {
-    body = { model, messages, temperature, stream: false };
-  } else if (p.api === 'anthropic') {
-    body = {
-      model,
-      max_tokens: maxTokens,
-      temperature,
-      system: sys || undefined,
-      messages: convo.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content })),
+    return { url: p.baseUrl + p.chatPath, stream, body: { model, messages, temperature, max_tokens: maxTokens, stream } };
+  }
+  if (p.api === 'anthropic') {
+    return {
+      url: p.baseUrl + p.chatPath,
+      stream,
+      body: {
+        model,
+        max_tokens: maxTokens,
+        temperature,
+        stream,
+        system: sys || undefined,
+        messages: convo.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content })),
+      },
     };
-  } else {
-    // Gemini
-    url = p.baseUrl + p.chatPath.replace('{model}', encodeURIComponent(model));
-    body = {
+  }
+  // Gemini
+  const path = p.chatPath.replace('{model}', encodeURIComponent(model)) + (stream ? '?alt=sse' : '');
+  return {
+    url: p.baseUrl + path,
+    stream,
+    body: {
       systemInstruction: sys ? { parts: [{ text: sys }] } : undefined,
       contents: convo.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
       generationConfig: { temperature, maxOutputTokens: maxTokens },
-    };
+    },
+  };
+}
+
+/** Extract the text delta from one SSE JSON payload. Returns '' when the event carries no text. */
+function deltaFromEvent(p: Provider, raw: string): string {
+  let j: any;
+  try {
+    j = JSON.parse(raw);
+  } catch {
+    return '';
   }
+  if (p.api === 'openai') {
+    const c = j?.choices?.[0]?.delta?.content ?? j?.choices?.[0]?.text;
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) return c.map((x: any) => x?.text ?? '').join('');
+    return '';
+  }
+  if (p.api === 'anthropic') {
+    if (j?.type === 'content_block_delta' && j?.delta?.type === 'text_delta' && typeof j.delta.text === 'string') return j.delta.text;
+    if (j?.type === 'error' && j?.error?.message) throw new LlmError(String(j.error.message));
+    return '';
+  }
+  const parts = j?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts)) return parts.map((x: any) => (typeof x?.text === 'string' ? x.text : '')).join('');
+  return '';
+}
+
+function fullTextFromJson(p: Provider, j: any): string {
+  if (p.api === 'openai') {
+    const c = j?.choices?.[0]?.message?.content;
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) return c.map((x: any) => x?.text ?? '').join('');
+    return '';
+  }
+  if (p.api === 'anthropic') {
+    if (Array.isArray(j?.content)) return j.content.filter((b: any) => b?.type === 'text').map((b: any) => b.text).join('\n');
+    return '';
+  }
+  const parts = j?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts)) return parts.map((x: any) => x?.text ?? '').join('');
+  return '';
+}
+
+export interface ChatOptions {
+  maxTokens?: number;
+  temperature?: number;
+  signal?: AbortSignal;
+  /** Called for every streamed text chunk. When set, the reply streams. */
+  onDelta?: (text: string) => void;
+}
+
+/** Sends one chat request. Streams when opts.onDelta is given, otherwise returns the full text. */
+export async function chatWithProvider(providerId: string, model: string, apiKey: string, messages: ChatMessage[], opts: ChatOptions = {}): Promise<string> {
+  const p = getProvider(providerId);
+  if (!p) throw new LlmError('Unknown provider for this key.');
+  if (!model) throw new LlmError('No model set for this key. Open the API center and pick a model.');
+  const wantStream = typeof opts.onDelta === 'function';
+  const plan = planRequest(p, model, messages, { stream: wantStream, maxTokens: opts.maxTokens ?? 1024, temperature: opts.temperature ?? 0.7 });
 
   let res: Response;
   try {
-    res = await fetch(url, { method, headers: headersFor(p, apiKey), body: JSON.stringify(body), signal: opts.signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' });
+    res = await fetch(plan.url, {
+      method: 'POST',
+      headers: headersFor(p, apiKey),
+      body: JSON.stringify(plan.body),
+      signal: opts.signal,
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    });
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw new LlmError('Stopped.');
     throw new LlmError('Cannot reach ' + p.name + '. Check the internet connection.');
   }
   if (!res.ok) throw new LlmError(await readError(res, apiKey), res.status);
-  let j: any;
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const canStream = wantStream && res.body && contentType.includes('text/event-stream');
+
+  // Some providers ignore stream:true and return one JSON body; handle both.
+  if (!canStream) {
+    let j: any;
+    try {
+      j = await res.json();
+    } catch {
+      throw new LlmError('The provider sent a reply that is not valid JSON.');
+    }
+    let text = fullTextFromJson(p, j);
+    if (!text && p.api === 'gemini' && j?.promptFeedback?.blockReason) throw new LlmError('Gemini blocked this prompt: ' + j.promptFeedback.blockReason);
+    text = text.trim();
+    if (!text) throw new LlmError('The provider returned an empty answer.');
+    if (wantStream) opts.onDelta!(text);
+    return text;
+  }
+
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let full = '';
+  const handleEvent = (chunk: string) => {
+    const dataLines = chunk
+      .split('\n')
+      .filter((l) => l.startsWith('data:'))
+      .map((l) => l.slice(5).trim());
+    if (!dataLines.length) return;
+    const data = dataLines.join('\n');
+    if (!data || data === '[DONE]') return;
+    const d = deltaFromEvent(p, data);
+    if (d) {
+      full += d;
+      opts.onDelta!(d);
+    }
+  };
+
   try {
-    j = await res.json();
-  } catch {
-    throw new LlmError('The provider sent a reply that is not valid JSON.');
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      let idx: number;
+      while ((idx = buffer.indexOf('\n\n')) >= 0) {
+        const evt = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        handleEvent(evt);
+      }
+      if (opts.signal?.aborted) break;
+    }
+    if (buffer.trim()) handleEvent(buffer);
+  } catch (e) {
+    if ((e as Error).name === 'AbortError' || opts.signal?.aborted) {
+      if (full.trim()) return full.trim();
+      throw new LlmError('Stopped.');
+    }
+    if (e instanceof LlmError) throw e;
+    throw new LlmError('The stream from ' + p.name + ' stopped: ' + redact((e as Error)?.message || String(e), apiKey));
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      /* already closed */
+    }
   }
-  let text = '';
-  if (p.api === 'openai') {
-    const c = j?.choices?.[0]?.message?.content;
-    if (typeof c === 'string') text = c;
-    else if (Array.isArray(c)) text = c.map((x: any) => x?.text ?? '').join('');
-  } else if (p.api === 'anthropic') {
-    if (Array.isArray(j?.content)) text = j.content.filter((b: any) => b?.type === 'text').map((b: any) => b.text).join('\n');
-  } else {
-    const parts = j?.candidates?.[0]?.content?.parts;
-    if (Array.isArray(parts)) text = parts.map((x: any) => x?.text ?? '').join('');
-    if (!text && j?.promptFeedback?.blockReason) throw new LlmError('Gemini blocked this prompt: ' + j.promptFeedback.blockReason);
-  }
-  text = (text || '').trim();
-  if (!text) throw new LlmError('The provider returned an empty answer.');
-  return text;
+  full = full.trim();
+  if (!full) throw new LlmError('The provider returned an empty answer.');
+  return full;
 }
