@@ -34,18 +34,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
- * Native bridge for Ultron.
+ * Native local-model bridge for Ultron.
  * - Downloads GGUF files from huggingface.co only, into the app-private files dir.
  * - Loads them with llama.cpp (libultron_llama.so) and generates text on the CPU.
- * - Wraps API keys with a non-exportable Android Keystore AES-256-GCM key.
  * No file outside the app-private models folder can be read or deleted.
  */
 @CapacitorPlugin(name = "LlamaBridge")
 public class LlamaBridgePlugin extends Plugin {
     private static final Pattern SAFE_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,80}\\.gguf$");
     private static final String ALLOWED_PREFIX = "https://huggingface.co/";
-    private static final String KS_PROVIDER = "AndroidKeyStore";
-    private static final String KS_ALIAS = "ultron_secret_wrap_v1";
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -80,7 +77,7 @@ public class LlamaBridgePlugin extends Plugin {
             am.getMemoryInfo(mi);
             ramMb = mi.totalMem / (1024L * 1024L);
         }
-        ret.put("platform", "android");
+        ret.put("platform", Build.VERSION.SDK_INT >= 31 ? "android" : "android");
         ret.put("ramMb", ramMb);
         ret.put("cores", Runtime.getRuntime().availableProcessors());
         ret.put("abi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown");
@@ -132,13 +129,21 @@ public class LlamaBridgePlugin extends Plugin {
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(30000);
                 conn.setInstanceFollowRedirects(true);
-                conn.setRequestProperty("User-Agent", "Ultron/1.0 (Android)");
+                conn.setRequestProperty("User-Agent", "Ultron/1.1 (Android)");
+                // Resume support: a stopped download keeps its ".part" file. Ask the server
+                // for the remaining bytes only. If the server ignores Range, start again.
+                long existing = (part.exists() && part.isFile()) ? part.length() : 0;
+                if (existing > 0) conn.setRequestProperty("Range", "bytes=" + existing + "-");
                 int code = conn.getResponseCode();
-                if (code != HttpURLConnection.HTTP_OK) {
+                boolean resume = existing > 0 && code == HttpURLConnection.HTTP_PARTIAL;
+                if (existing > 0 && code == HttpURLConnection.HTTP_OK) {
+                    existing = 0;
+                    resume = false;
+                } else if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
                     throw new IOException("Hugging Face returned HTTP " + code);
                 }
-                long total = conn.getContentLengthLong();
-                if (part.exists()) part.delete();
+                long contentLength = conn.getContentLengthLong();
+                long total = resume ? existing + contentLength : contentLength;
                 java.security.MessageDigest digest;
                 try {
                     digest = java.security.MessageDigest.getInstance("SHA-256");
@@ -146,10 +151,22 @@ public class LlamaBridgePlugin extends Plugin {
                     throw new IOException("SHA-256 is not available on this device.");
                 }
                 try (InputStream in = new BufferedInputStream(conn.getInputStream(), 128 * 1024);
-                     FileOutputStream out = new FileOutputStream(part)) {
+                     FileOutputStream out = new FileOutputStream(part, resume)) {
                     byte[] buf = new byte[128 * 1024];
-                    long loaded = 0;
+                    long loaded = existing;
                     long lastSent = 0;
+                    if (resume) {
+                        // Feed the bytes already on disk into the checksum before new bytes.
+                        try (InputStream old = new BufferedInputStream(new java.io.FileInputStream(part), 128 * 1024)) {
+                            int m;
+                            while ((m = old.read(buf)) > 0) digest.update(buf, 0, m);
+                        }
+                        JSObject p = new JSObject();
+                        p.put("loaded", existing);
+                        p.put("total", total > 0 ? total : existing);
+                        p.put("done", false);
+                        notifyListeners("downloadProgress", p);
+                    }
                     int n;
                     while ((n = in.read(buf)) > 0) {
                         if (cancelled.get()) throw new IOException("cancelled");
@@ -191,8 +208,10 @@ public class LlamaBridgePlugin extends Plugin {
                     call.resolve(ret);
                 }
             } catch (Exception e) {
-                part.delete();
                 String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                // Keep the ".part" file on cancel or network errors so the next try resumes.
+                // Delete it only when the checksum failed, so a bad file is never resumed.
+                if (msg.startsWith("Checksum mismatch")) part.delete();
                 if ("cancelled".equals(msg)) msg = "Download cancelled.";
                 JSObject errObj = new JSObject();
                 errObj.put("done", true);
@@ -288,6 +307,9 @@ public class LlamaBridgePlugin extends Plugin {
     // ---------- Android Keystore secret vault ----------
     // API keys are wrapped by a non-exportable AES-256-GCM key that lives in the
     // Android Keystore (hardware-backed where available). Payload: v2.<iv>.<ct>.
+
+    private static final String KS_PROVIDER = "AndroidKeyStore";
+    private static final String KS_ALIAS = "ultron_secret_wrap_v1";
 
     private synchronized SecretKey wrapKey() throws Exception {
         KeyStore ks = KeyStore.getInstance(KS_PROVIDER);
