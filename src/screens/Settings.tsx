@@ -4,7 +4,7 @@ import { storageEstimate } from '../lib/db';
 import { Avatar } from '../components/Avatar';
 import { formatBytes } from '../lib/models';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const REPO = 'zarifsharker4/ultron';
 
 function cmpVer(a: string, b: string): number {
@@ -36,7 +36,25 @@ export default function SettingsScreen() {
   const [pin1, setPin1] = useState('');
   const [pin2, setPin2] = useState('');
   const [pinErr, setPinErr] = useState('');
+  const importRef = useRef<HTMLInputElement>(null);
   const pinOn = !!settings.pinHash;
+
+  const onExportChats = () => {
+    try {
+      const blob = new Blob([st.exportChats()], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ultron-chats-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      st.toast(s.chatsExported, 'ok');
+    } catch {
+      st.toast('Export failed.', 'err');
+    }
+  };
 
   const checkUpdates = async () => {
     setUpd({ state: 'busy' });
@@ -187,6 +205,41 @@ export default function SettingsScreen() {
             <li><kbd>Esc</kbd> — stop the answer</li>
           </ul>
         </details>
+      </section>
+
+      <section className="card chats-card">
+        <h2>Chats</h2>
+        <p className="muted small">{s.chatsExportNote} {s.chatsImportNote}</p>
+        <div className="row-actions">
+          <button className="btn small" onClick={onExportChats} disabled={chats.length === 0}>
+            {s.chatsExport}
+          </button>
+          <button className="btn small" onClick={() => importRef.current?.click()}>
+            {s.chatsImport}
+          </button>
+          <input
+            ref={importRef}
+            type="file"
+            accept="application/json,.json"
+            hidden
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (!f) return;
+              if (f.size > 8 * 1024 * 1024) {
+                st.toast('File is larger than 8 MB.', 'err');
+                return;
+              }
+              try {
+                const text = await f.text();
+                const n = await st.importChats(text);
+                st.toast(`${n} ${s.chatsImported}`, 'ok');
+              } catch (err) {
+                st.toast((err as Error)?.message || 'Import failed.', 'err');
+              }
+            }}
+          />
+        </div>
       </section>
 
       <section className="card updates-card">
