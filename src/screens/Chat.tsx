@@ -1,30 +1,44 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../lib/store';
 import { Avatar, BubbleButton, Spinner } from '../components/Avatar';
+import Markdown from '../components/Markdown';
 import { getCatalogModel } from '../lib/models';
+import { ChatRecord } from '../lib/types';
 
 export default function ChatScreen() {
   const st = useStore();
-  const { s, chats, activeChat, activeChatId, chatBusy, settings, keys } = st;
+  const { s, chats, activeChat, activeChatId, chatBusy, settings, keys, streamingChatId } = st;
   const [text, setText] = useState('');
   const [showHistory, setShowHistory] = useState(false);
+  const [query, setQuery] = useState('');
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  const [copied, setCopied] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const activeKey = keys.find((k) => k.id === settings.activeKeyId && k.enabled) ?? keys.find((k) => k.enabled);
   const localModel = settings.useLocal && settings.activeLocalModelId ? getCatalogModel(settings.activeLocalModelId) : undefined;
-  const brainLabel = localModel ? `${s.chatLocalBadge} · ${localModel.name}` : activeKey ? `${activeKey.label} · ${activeKey.model}` : 'No brain yet';
+  const brainLabel = localModel ? `${s.chatLocalBadge} · ${localModel.name}` : activeKey ? `${activeKey.label} · ${activeKey.model}` : s.chatNoBrain;
+
+  const messages = activeChat?.messages ?? [];
+  const lastLen = messages.length ? messages[messages.length - 1].content.length : 0;
 
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [activeChat?.messages.length, chatBusy]);
+  }, [messages.length, lastLen, chatBusy]);
 
   useEffect(() => {
     if (activeChatId) setShowHistory(false);
   }, [activeChatId]);
 
-  const messages = activeChat?.messages ?? [];
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return chats;
+    return chats.filter((c) => c.title.toLowerCase().includes(q) || c.messages.some((m) => m.content.toLowerCase().includes(q)));
+  }, [chats, query]);
 
   const send = async () => {
     const t = text.trim();
@@ -41,27 +55,136 @@ export default function ChatScreen() {
     }
   };
 
-  const history = useMemo(
-    () => (
-      <div className="history-list">
+  const copyMsg = async (content: string, i: number) => {
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(content);
+      else {
+        const ta = document.createElement('textarea');
+        ta.value = content;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      setCopied(i);
+      st.toast(s.commonCopied, 'ok');
+      window.setTimeout(() => setCopied((v) => (v === i ? null : v)), 1500);
+    } catch {
+      st.toast('Copy failed.', 'err');
+    }
+  };
+
+  const exportNow = () => {
+    try {
+      const json = st.exportChats();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ultron-chats-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      st.toast(s.chatsExported, 'ok');
+    } catch {
+      st.toast('Export failed.', 'err');
+    }
+  };
+
+  const startRename = (c: ChatRecord) => {
+    setRenaming(c.id);
+    setRenameText(c.title);
+    setConfirmDel(null);
+  };
+
+  const saveRename = async (id: string) => {
+    const t = renameText.trim();
+    setRenaming(null);
+    if (t) await st.renameChat(id, t);
+  };
+
+  const historyPane = (
+    <div className="history-list">
+      <div className="history-head">
         <button className="btn primary small" onClick={() => st.addChat()}>
           + {s.chatNew}
         </button>
-        {chats.length === 0 && <p className="muted small">{s.chatNoHistory}</p>}
-        {chats.map((c) => (
-          <button key={c.id} className={`history-item ${c.id === activeChatId ? 'active' : ''}`} onClick={() => st.setActiveChatId(c.id)}>
-            <span className="history-title">{c.title || s.chatNew}</span>
-            <span className="muted small">{new Date(c.updatedAt).toLocaleDateString()}</span>
-          </button>
-        ))}
+        <button className="btn ghost small" onClick={exportNow} title={s.chatsExportNote}>
+          {s.chatsExport}
+        </button>
       </div>
-    ),
-    [chats, activeChatId, s, st],
+      <input className="history-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={s.chatSearch} aria-label={s.chatSearch} autoComplete="off" />
+      {chats.length === 0 && <p className="muted small history-empty">{s.chatNoHistory}</p>}
+      {chats.length > 0 && filtered.length === 0 && <p className="muted small history-empty">{s.chatNoMatch}</p>}
+      {filtered.map((c) => (
+        <div key={c.id} className={`history-row ${c.id === activeChatId ? 'active' : ''}`}>
+          {renaming === c.id ? (
+            <form
+              className="history-rename"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveRename(c.id);
+              }}
+            >
+              <input value={renameText} onChange={(e) => setRenameText(e.target.value)} maxLength={60} autoFocus aria-label={s.chatRenameLabel} />
+              <button className="btn small primary" type="submit">
+                {s.commonSave}
+              </button>
+              <button className="btn small ghost" type="button" onClick={() => setRenaming(null)}>
+                {s.commonCancel}
+              </button>
+            </form>
+          ) : (
+            <>
+              <button className="history-item" onClick={() => st.setActiveChatId(c.id)}>
+                <span className="history-title">{c.title || s.chatNew}</span>
+                <span className="muted small">
+                  {new Date(c.updatedAt).toLocaleDateString()} · {c.messages.length} msg
+                </span>
+              </button>
+              <div className="history-tools">
+                <button className="icon-btn" title={s.chatRename} aria-label={s.chatRename} onClick={() => startRename(c)}>
+                  ✎
+                </button>
+                {confirmDel === c.id ? (
+                  <>
+                    <button
+                      className="icon-btn danger"
+                      title={s.chatDelete}
+                      aria-label={s.chatDeleteConfirm}
+                      onClick={async () => {
+                        setConfirmDel(null);
+                        await st.deleteChat(c.id);
+                        st.toast(s.chatDeleted, 'ok');
+                      }}
+                    >
+                      ✓
+                    </button>
+                    <button className="icon-btn" title={s.commonCancel} aria-label={s.commonCancel} onClick={() => setConfirmDel(null)}>
+                      ✕
+                    </button>
+                  </>
+                ) : (
+                  <button className="icon-btn danger" title={s.chatDelete} aria-label={s.chatDelete} onClick={() => setConfirmDel(c.id)}>
+                    ×
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      ))}
+    </div>
   );
+
+  const hasUser = messages.some((m) => m.role === 'user');
 
   return (
     <div className={`screen chat-screen ${showHistory ? 'show-history' : ''}`}>
-      <aside className="chat-history card">{history}</aside>
+      <aside className="chat-history card">{historyPane}</aside>
 
       <section className="chat-pane card">
         <div className="chat-toolbar">
@@ -73,6 +196,11 @@ export default function ChatScreen() {
             {brainLabel}
           </span>
           <div className="spacer" />
+          {!chatBusy && hasUser && (
+            <button className="btn ghost small" onClick={() => st.regenerate()} title={s.chatRegenerate}>
+              {s.chatRegenerate}
+            </button>
+          )}
           {messages.length > 0 && (
             <button className="btn ghost small" onClick={() => st.clearChat()} disabled={chatBusy}>
               {s.chatClear}
@@ -99,23 +227,55 @@ export default function ChatScreen() {
                 <button className="chip clickable" onClick={() => st.sendMessage('/time')}>
                   /time
                 </button>
+                <button className="chip clickable" onClick={() => st.sendMessage('Explain what you can do in 3 short lines.')}>
+                  Capabilities
+                </button>
               </div>
             </div>
           )}
-          {messages.map((m, i) => (
-            <div key={i} className={`msg ${m.role} ${m.error ? 'error' : ''}`}>
-              <div className="msg-avatar">{m.role === 'assistant' ? <Avatar dataUrl={settings.avatarDataUrl} size={30} /> : <span className="you-badge">{s.commonYou.slice(0, 1)}</span>}</div>
-              <div className="msg-body">
-                <div className="msg-meta">
-                  <strong>{m.role === 'assistant' ? s.appName : s.commonYou}</strong>
-                  <span className="muted small">{new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                  {m.via && <span className="muted small">{m.via.startsWith('local:') ? m.via : m.via}</span>}
+          {messages.map((m, i) => {
+            const isLast = i === messages.length - 1;
+            const streaming = !!m.streaming;
+            return (
+              <div key={i} className={`msg ${m.role} ${m.error ? 'error' : ''} ${streaming ? 'streaming' : ''}`}>
+                <div className="msg-avatar">{m.role === 'assistant' ? <Avatar dataUrl={settings.avatarDataUrl} size={30} spin={streaming} /> : <span className="you-badge">{s.commonYou.slice(0, 1)}</span>}</div>
+                <div className="msg-body">
+                  <div className="msg-meta">
+                    <strong>{m.role === 'assistant' ? s.appName : s.commonYou}</strong>
+                    <span className="muted small">{new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                    {streaming && <span className="muted small live-tag">{s.chatStreaming}</span>}
+                    {!streaming && m.via && <span className="muted small via-tag">{m.via}</span>}
+                  </div>
+                  <div className="msg-text">
+                    {m.role === 'assistant' ? (
+                      m.content ? (
+                        <>
+                          <Markdown text={m.content} />
+                          {streaming && <span className="stream-cursor" aria-hidden="true" />}
+                        </>
+                      ) : (
+                        <span className="msg-wait">
+                          <Spinner size={16} /> <span className="muted small">{s.chatThinking}</span>
+                        </span>
+                      )
+                    ) : (
+                      m.content
+                    )}
+                  </div>
+                  {!isLast || !streaming ? (
+                    m.role === 'assistant' && m.content ? (
+                      <div className="msg-actions">
+                        <button className="msg-action" onClick={() => copyMsg(m.content, i)}>
+                          {copied === i ? s.commonCopied : s.chatCopy}
+                        </button>
+                      </div>
+                    ) : null
+                  ) : null}
                 </div>
-                <div className="msg-text">{m.content}</div>
               </div>
-            </div>
-          ))}
-          {chatBusy && (
+            );
+          })}
+          {chatBusy && streamingChatId !== activeChatId && (
             <div className="msg assistant typing">
               <div className="msg-avatar">
                 <Avatar dataUrl={settings.avatarDataUrl} size={30} spin />
