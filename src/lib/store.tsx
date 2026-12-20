@@ -33,6 +33,7 @@ interface StoreValue {
   busy: Record<string, boolean>;
   modelErrors: Record<string, string>;
   chatBusy: boolean;
+  streamingChatId: string | null;
   toasts: Toast[];
   setScreen: (s: Screen) => void;
   setActiveChatId: (id: string | null) => void;
@@ -46,6 +47,10 @@ interface StoreValue {
   addChat: () => Promise<ChatRecord>;
   deleteChat: (id: string) => Promise<void>;
   clearChat: () => Promise<void>;
+  renameChat: (id: string, title: string) => Promise<void>;
+  regenerate: () => Promise<void>;
+  exportChats: () => string;
+  importChats: (raw: string) => Promise<number>;
   rename: (name: string) => Promise<boolean>;
   sendMessage: (text: string) => Promise<void>;
   stop: () => void;
@@ -88,11 +93,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
   const [chatBusy, setChatBusy] = useState(false);
+  const [streamingChatId, setStreamingChatId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [locked, setLocked] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
 
   const s = useMemo(() => makeStrings(settings.appName), [settings.appName]);
 
@@ -141,6 +149,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         console.error('Startup error', e);
       } finally {
         setReady(true);
+        (window as any).__ultronBootOk = true;
       }
     })();
   }, []);
@@ -230,9 +239,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     await dbPut('chats', chat);
   }, []);
 
+  const putChatState = useCallback((next: ChatRecord) => {
+    chatsRef.current = [next, ...chatsRef.current.filter((c) => c.id !== next.id)].sort((a, b) => b.updatedAt - a.updatedAt);
+    setChats(chatsRef.current);
+  }, []);
+
   const addChat = useCallback(async () => {
     const chat: ChatRecord = { id: newId(), title: 'New chat', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
     await persistChat(chat);
+    chatsRef.current = [chat, ...chatsRef.current];
     setChats((p) => [chat, ...p]);
     setActiveChatId(chat.id);
     return chat;
@@ -240,15 +255,80 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteChat = useCallback(async (id: string) => {
     await dbDel('chats', id);
+    chatsRef.current = chatsRef.current.filter((c) => c.id !== id);
     setChats((p) => p.filter((c) => c.id !== id));
     setActiveChatId((cur) => (cur === id ? null : cur));
+  }, []);
+
+  const renameChat = useCallback(async (id: string, rawTitle: string) => {
+    const chat = chatsRef.current.find((c) => c.id === id);
+    if (!chat) return;
+    const title = rawTitle.trim().replace(/\s+/g, ' ').slice(0, 60) || 'New chat';
+    const next: ChatRecord = { ...chat, title, updatedAt: Date.now() };
+    await dbPut('chats', next);
+    putChatState(next);
+  }, [putChatState]);
+
+  /** All chats as a JSON string for backup / move to another device. No keys are included. */
+  const exportChats = useCallback(() => {
+    const clean = chatsRef.current.map((c) => ({
+      id: c.id,
+      title: c.title,
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+      messages: c.messages.filter((m) => !m.streaming && typeof m.content === 'string').map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content.slice(0, 20000), ts: Number(m.ts) || Date.now(), via: m.via, error: !!m.error })),
+    }));
+    return JSON.stringify({ app: 'ultron', format: 1, exportedAt: new Date().toISOString(), chats: clean }, null, 2);
+  }, []);
+
+  /** Import chats from an export file. Every field is validated and clamped; unknown data is skipped. */
+  const importChats = useCallback(async (raw: string) => {
+    let parsed: any;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('That file is not valid JSON.');
+    }
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.chats) ? parsed.chats : null;
+    if (!list) throw new Error('No chats found in that file.');
+    if (list.length > 500) throw new Error('Too many chats in one file (limit 500).');
+    const existing = new Set(chatsRef.current.map((c) => c.id));
+    const added: ChatRecord[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || !Array.isArray(item.messages)) continue;
+      const msgs: ChatMsg[] = [];
+      for (const m of item.messages.slice(0, 2000)) {
+        if (!m || typeof m !== 'object') continue;
+        const role = m.role === 'assistant' ? 'assistant' : 'user';
+        const content = typeof m.content === 'string' ? m.content.slice(0, 20000) : '';
+        if (!content) continue;
+        msgs.push({ role, content, ts: Number(m.ts) || Date.now(), via: typeof m.via === 'string' ? m.via.slice(0, 80) : undefined, error: m.error === true });
+      }
+      if (!msgs.length) continue;
+      let id = typeof item.id === 'string' && /^[a-zA-Z0-9_-]{4,40}$/.test(item.id) ? item.id : newId();
+      if (existing.has(id)) id = newId();
+      existing.add(id);
+      const now = Date.now();
+      added.push({
+        id,
+        title: (typeof item.title === 'string' ? item.title.trim().replace(/\s+/g, ' ').slice(0, 60) : '') || msgs[0].content.replace(/\s+/g, ' ').slice(0, 42) || 'Imported chat',
+        createdAt: Number(item.createdAt) || now,
+        updatedAt: Number(item.updatedAt) || now,
+        messages: msgs,
+      });
+    }
+    if (!added.length) throw new Error('No usable chats found in that file.');
+    for (const c of added) await dbPut('chats', c);
+    chatsRef.current = [...added, ...chatsRef.current].sort((a, b) => b.updatedAt - a.updatedAt);
+    setChats(chatsRef.current);
+    return added.length;
   }, []);
 
   const updateChat = useCallback(async (chat: ChatRecord) => {
     const next = { ...chat, updatedAt: Date.now() };
     await persistChat(next);
-    setChats((p) => [next, ...p.filter((c) => c.id !== next.id)].sort((a, b) => b.updatedAt - a.updatedAt));
-  }, [persistChat]);
+    putChatState(next);
+  }, [persistChat, putChatState]);
 
   const clearChat = useCallback(async () => {
     if (!activeChat) return;
@@ -270,22 +350,110 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // ---------- Send ----------
 
   const pushAssistant = useCallback(async (chatId: string, msg: ChatMsg) => {
-    let updated: ChatRecord | null = null;
-    setChats((prev) => {
-      const next = prev.map((c) => {
-        if (c.id !== chatId) return c;
-        updated = { ...c, messages: [...c.messages, msg], updatedAt: Date.now() };
-        return updated;
-      });
-      return next;
-    });
-    const cur = updated as ChatRecord | null;
-    if (cur) await persistChat(cur);
-    else {
-      const fresh = await dbGet<ChatRecord>('chats', chatId);
-      if (fresh) await persistChat({ ...fresh, messages: [...fresh.messages, msg], updatedAt: Date.now() });
-    }
-  }, [persistChat]);
+    const cur = chatsRef.current.find((c) => c.id === chatId) ?? (await dbGet<ChatRecord>('chats', chatId));
+    if (!cur) return;
+    const next: ChatRecord = { ...cur, messages: [...cur.messages, msg], updatedAt: Date.now() };
+    putChatState(next);
+    await persistChat(next);
+  }, [persistChat, putChatState]);
+
+  /** Run one model turn: stream the reply into a visible bubble, persist it, handle stop and errors. */
+  const runReply = useCallback(
+    async (chatId: string, baseChat: ChatRecord) => {
+      setChatBusy(true);
+      setStreamingChatId(chatId);
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const st = settingsRef.current;
+      const localModel = st.useLocal && st.activeLocalModelId ? getCatalogModel(st.activeLocalModelId) : undefined;
+      const active = keys.find((k) => k.id === st.activeKeyId && k.enabled) ?? keys.find((k) => k.enabled);
+      const provider: Provider | undefined = active ? getProvider(active.provider) : undefined;
+
+      let working: ChatRecord = {
+        ...baseChat,
+        updatedAt: Date.now(),
+        messages: [
+          ...baseChat.messages,
+          {
+            role: 'assistant',
+            content: '',
+            ts: Date.now(),
+            streaming: true,
+            via: localModel ? 'local:' + localModel.name : active && provider ? `${provider.name} · ${active.model}` : undefined,
+          },
+        ],
+      };
+      const show = () => {
+        chatsRef.current = [working, ...chatsRef.current.filter((c) => c.id !== chatId)].sort((a, b) => b.updatedAt - a.updatedAt);
+        setChats(chatsRef.current);
+      };
+      show();
+
+      const setAssistant = (content: string) => {
+        const last = working.messages.length - 1;
+        working = { ...working, updatedAt: Date.now(), messages: working.messages.map((m, i) => (i === last ? { ...m, content } : m)) };
+        show();
+      };
+
+      const finish = async (content: string, error = false, viaTag?: string) => {
+        const last = working.messages.length - 1;
+        const prev = working.messages[last];
+        const msg: ChatMsg = { role: 'assistant', content: content || '(empty)', ts: prev.ts, error, streaming: false, via: viaTag ?? prev.via };
+        working = { ...working, updatedAt: Date.now(), messages: working.messages.map((m, i) => (i === last ? msg : m)) };
+        show();
+        await persistChat(working);
+      };
+
+      try {
+        if (!localModel) {
+          if (!active) {
+            await finish('No API key is active. Open API Center to add a key, or download a local model in Local Brain.', true);
+            return;
+          }
+          if (!provider) {
+            await finish('This key has an unknown provider.', true);
+            return;
+          }
+        }
+        const history: ChatMsg[] = baseChat.messages.slice(-16).map((m) => ({ ...m }));
+        const sys = `You are ${st.appName}, a private assistant on the user's own device. Be clear and direct. Use short Markdown when it helps.`;
+        const msgs: ChatMessage[] = [{ role: 'system', content: sys }, ...history.map((m) => ({ role: m.role, content: m.content }) as ChatMessage)];
+        if (localModel) {
+          const answer = await generateLocal(localModel.id, msgs, { maxTokens: 512, signal: ctrl.signal });
+          setAssistant(answer || '...');
+          await finish(answer || '(empty)', false, 'local:' + localModel.name);
+        } else {
+          const plain = await decryptSecret(active!.cipher);
+          const tag = `${provider!.name} · ${active!.model}`;
+          let acc = '';
+          const answer = await chatWithProvider(active!.provider, active!.model, plain, msgs, {
+            signal: ctrl.signal,
+            maxTokens: 1024,
+            onDelta: (d) => {
+              acc += d;
+              setAssistant(acc);
+            },
+          });
+          await finish(answer || acc, false, tag);
+        }
+      } catch (e) {
+        const partial = working.messages[working.messages.length - 1].content;
+        const msg = (e as Error)?.message || 'Something went wrong.';
+        if (partial.trim() && (msg === 'Stopped.' || ctrl.signal.aborted)) {
+          await finish(partial, false);
+        } else if (partial.trim()) {
+          await finish(partial + '\n\n[stopped: ' + msg + ']', false);
+        } else {
+          await finish(msg, true);
+        }
+      } finally {
+        setChatBusy(false);
+        setStreamingChatId(null);
+        abortRef.current = null;
+      }
+    },
+    [keys, persistChat],
+  );
 
   const sendMessage = useCallback(
     async (raw: string) => {
@@ -304,21 +472,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       // Local commands and local rename intent.
       if (text.startsWith('/')) {
-        const [cmd, ...rest] = text.split(/\s+/);
+        const [cmd] = text.split(/\s+/);
         const arg = text.slice(cmd.length).trim();
-        if (cmd === '/help') return reply(s.cmdHelp + ' Local tools: /time, /calc <sum>.');
+        if (cmd === '/help') return reply(s.cmdHelp);
         if (cmd === '/clear' || cmd === '/reset') {
           await updateChat({ ...baseChat, messages: [] });
           toast(s.cmdCleared, 'ok');
           return;
         }
-        if (cmd === '/time') return reply(nowText());
+        if (cmd === '/time' || cmd === '/date') return reply(nowText());
         if (cmd === '/calc') {
           try {
             return reply(`${arg} = ${calc(arg)}`);
           } catch (e) {
             return reply((e as Error).message, true);
           }
+        }
+        if (cmd === '/export') {
+          return reply(s.cmdExportInfo, false);
         }
         if (cmd === '/rename') {
           const intent = parseRenameIntent('rename ' + arg, settingsRef.current.appName);
@@ -342,52 +513,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return reply('I cannot use that name. ' + v.error, true);
       }
 
-      setChatBusy(true);
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
-      try {
-        const st = settingsRef.current;
-        const localModel = st.useLocal && st.activeLocalModelId ? getCatalogModel(st.activeLocalModelId) : undefined;
-        const history: ChatMsg[] = baseChat.messages.slice(-16);
-        let answer = '';
-        let tag = '';
-        if (localModel) {
-          const msgs: ChatMessage[] = [
-            { role: 'system', content: `You are ${st.appName}, a helpful assistant on the user's own device. Be clear and short.` },
-            ...history.map((m) => ({ role: m.role, content: m.content }) as ChatMessage),
-          ];
-          answer = await generateLocal(localModel.id, msgs, { maxTokens: 384, signal: ctrl.signal });
-          tag = 'local:' + localModel.name;
-        } else {
-          const active = keys.find((k) => k.id === st.activeKeyId && k.enabled) ?? keys.find((k) => k.enabled);
-          if (!active) {
-            await reply('No API key is active. Open API Center to add a key, or download a local model in Local Brain.', true);
-            return;
-          }
-          const provider: Provider | undefined = getProvider(active.provider);
-          if (!provider) {
-            await reply('This key has an unknown provider.', true);
-            return;
-          }
-          const plain = await decryptSecret(active.cipher);
-          const msgs: ChatMessage[] = [
-            { role: 'system', content: `You are ${st.appName}, a helpful assistant on the user's own device. Be clear and short unless the user asks for detail.` },
-            ...history.map((m) => ({ role: m.role, content: m.content }) as ChatMessage),
-          ];
-          answer = await chatWithProvider(active.provider, active.model, plain, msgs, { signal: ctrl.signal, maxTokens: 1024 });
-          tag = `${provider.name} · ${active.model}`;
-        }
-        await reply(answer || '...', false, tag);
-      } catch (e) {
-        const msg = (e as Error)?.message || 'Something went wrong.';
-        await reply(msg, true);
-      } finally {
-        setChatBusy(false);
-        abortRef.current = null;
-      }
+      await runReply(chatId, baseChat);
     },
-    [activeChat, addChat, chatBusy, keys, pushAssistant, saveSettings, s, toast, updateChat],
+    [activeChat, addChat, chatBusy, pushAssistant, runReply, saveSettings, s, toast, updateChat],
   );
+
+  /** Remove the last assistant reply and answer the last user message again. */
+  const regenerate = useCallback(async () => {
+    if (chatBusy || !activeChat) return;
+    const msgs = activeChat.messages;
+    let idx = -1;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === 'user') {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) return;
+    const baseChat: ChatRecord = { ...activeChat, messages: msgs.slice(0, idx + 1), updatedAt: Date.now() };
+    await updateChat(baseChat);
+    await runReply(activeChat.id, baseChat);
+  }, [activeChat, chatBusy, runReply, updateChat]);
 
   const stop = useCallback(() => {
     abortRef.current?.abort();
@@ -563,6 +709,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     busy,
     modelErrors,
     chatBusy,
+    streamingChatId,
     toasts,
     setScreen,
     setActiveChatId,
@@ -576,6 +723,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     addChat,
     deleteChat,
     clearChat,
+    renameChat,
+    regenerate,
+    exportChats,
+    importChats,
     rename,
     sendMessage,
     stop,
