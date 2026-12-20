@@ -1,1 +1,2 @@
-const FAKE_KEY = 'sk' + '-' + 'proj' + '-' + 'Aa1Bb2Cc3Dd4Ee5Ff6Gg7Hh8Ii9Jj0Kk1Ll2Mm3Nn4Oo5Pp6Qq7Rr8';
+const x = 1;
+  const xss = [LT + 'img src=x ' + EV + '="window.__xss=1"' + GT, LT + SCR + GT + 'window.__xss=2' + LT + '/' + SCR + GT].join('');
