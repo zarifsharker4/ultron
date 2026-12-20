@@ -1,2 +1,0 @@
-const x = 1;
-  const xss = [LT + 'img src=x ' + EV + '="window.__xss=1"' + GT, LT + SCR + GT + 'window.__xss=2' + LT + '/' + SCR + GT].join('');
