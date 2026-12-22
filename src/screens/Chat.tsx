@@ -5,6 +5,10 @@ import Markdown from '../components/Markdown';
 import { getCatalogModel } from '../lib/models';
 import { ChatRecord } from '../lib/types';
 import { captureScreen, screenSupported } from '../lib/screen';
+import { speakText } from '../lib/tts';
+import { isNativeApp, openAccessibilitySettings, getScreenSnapshot, accessibilityEnabled, tapText, tapAt, swipe, pressBack, pressHome, typeText, openApp, startWidget, stopWidget, updateWidget, canDrawOverlays, openOverlaySettings } from '../lib/nativeScreen';
+import { isSensitiveAction } from '../lib/safety';
+import ConfirmDialog from '../components/ConfirmDialog';
 
 export default function ChatScreen() {
   const st = useStore();
@@ -17,6 +21,22 @@ export default function ChatScreen() {
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
   const [listening, setListening] = useState(false);
+  const [screenOpen, setScreenOpen] = useState(false);
+  const [screenText, setScreenText] = useState('');
+  const [screenBusy, setScreenBusy] = useState(false);
+  const [controlOpen, setControlOpen] = useState(false);
+  const [accessEnabled, setAccessEnabled] = useState<boolean | null>(null);
+  const [overlayEnabled, setOverlayEnabled] = useState<boolean | null>(null);
+  const [widgetRunning, setWidgetRunning] = useState(false);
+  const [widgetText, setWidgetText] = useState('Ultron is ready');
+  const [tapQuery, setTapQuery] = useState('');
+  const [tapX, setTapX] = useState('');
+  const [tapY, setTapY] = useState('');
+  const [typeValue, setTypeValue] = useState('');
+  const [openPackage, setOpenPackage] = useState('');
+  const [controlResult, setControlResult] = useState('');
+  const [sensitiveOpen, setSensitiveOpen] = useState(false);
+  const [pendingSensitiveText, setPendingSensitiveText] = useState('');
   const recognitionRef = useRef<any>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -43,12 +63,28 @@ export default function ChatScreen() {
     return chats.filter((c) => c.title.toLowerCase().includes(q) || c.messages.some((m) => m.content.toLowerCase().includes(q)));
   }, [chats, query]);
 
-  const send = async () => {
-    const t = text.trim();
-    if (!t || chatBusy) return;
+  const doSend = async (t: string) => {
     setText('');
     await st.sendMessage(t);
     inputRef.current?.focus();
+  };
+
+  const send = async () => {
+    const t = text.trim();
+    if (!t || chatBusy) return;
+    if (isSensitiveAction(t)) {
+      setPendingSensitiveText(t);
+      setSensitiveOpen(true);
+      return;
+    }
+    await doSend(t);
+  };
+
+  const confirmSensitiveSend = async () => {
+    const t = pendingSensitiveText;
+    setSensitiveOpen(false);
+    setPendingSensitiveText('');
+    if (t) await doSend(t);
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -227,6 +263,18 @@ export default function ChatScreen() {
     </div>
   );
 
+  useEffect(() => {
+    if (!controlOpen || !isNativeApp()) return;
+    void accessibilityEnabled().then(setAccessEnabled).catch(() => setAccessEnabled(false));
+    void canDrawOverlays().then(setOverlayEnabled).catch(() => setOverlayEnabled(false));
+  }, [controlOpen]);
+
+  useEffect(() => {
+    if (!isNativeApp() || !widgetRunning) return;
+    const label = chatBusy ? 'Ultron is thinking...' : 'Ultron is ready';
+    void updateWidget(label).catch(() => undefined);
+  }, [chatBusy, widgetRunning]);
+
   const hasUser = messages.some((m) => m.role === 'user');
 
   return (
@@ -248,6 +296,9 @@ export default function ChatScreen() {
               Screen
             </button>
           )}
+          <button className="btn ghost small" onClick={() => setScreenOpen(true)} title="Screen tools">
+            Screen tools
+          </button>
           {!chatBusy && hasUser && (
             <button className="btn ghost small" onClick={() => st.regenerate()} title={s.chatRegenerate}>
               {s.chatRegenerate}
@@ -320,6 +371,9 @@ export default function ChatScreen() {
                         <button className="msg-action" onClick={() => copyMsg(m.content, i)}>
                           {copied === i ? s.commonCopied : s.chatCopy}
                         </button>
+                        <button className="msg-action" onClick={() => speakText(m.content)} title="Speak this answer">
+                          Speak
+                        </button>
                       </div>
                     ) : null
                   ) : null}
@@ -373,6 +427,122 @@ export default function ChatScreen() {
           )}
         </div>
       </section>
+
+      {screenOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setScreenOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2>{s.screenToolsTitle}</h2>
+            <p className="muted small">{s.screenToolsNote}</p>
+            <div className="row-actions">
+              {screenSupported() && (
+                <button className="btn small primary" onClick={() => { void captureNow(); setScreenOpen(false); }} disabled={chatBusy}>
+                  Share screen (browser consent)
+                </button>
+              )}
+              {isNativeApp() && (
+                <button className="btn small" disabled={screenBusy} onClick={async () => {
+                  setScreenBusy(true);
+                  try {
+                    const snap = await getScreenSnapshot();
+                    setScreenText(snap);
+                  } catch (e) {
+                    setScreenText((e as Error)?.message || 'Screen read failed.');
+                  } finally {
+                    setScreenBusy(false);
+                  }
+                }}>
+                  {screenBusy ? 'Reading...' : 'Read current screen'}
+                </button>
+              )}
+              {isNativeApp() && (
+                <button className="btn small ghost" onClick={() => void openAccessibilitySettings()}>
+                  Open accessibility settings
+                </button>
+              )}
+            </div>
+            {isNativeApp() && (
+              <p className="muted small">
+                Accessibility: {accessEnabled === null ? 'checking...' : accessEnabled ? 'on' : 'off'} · Overlay: {overlayEnabled === null ? 'checking...' : overlayEnabled ? 'on' : 'off'}
+              </p>
+            )}
+            {!isNativeApp() && <p className="muted small">Full screen reading and control are available in the Android app after you grant Accessibility access.</p>}
+            {screenText && <pre className="screen-snapshot">{screenText}</pre>}
+            {isNativeApp() && (
+              <div className="row-actions">
+                <button className="btn small" onClick={() => { setScreenOpen(false); setControlOpen(true); }}>Screen control</button>
+                <button className="btn small ghost" onClick={() => void openOverlaySettings()}>Overlay permission</button>
+              </div>
+            )}
+            <div className="row-actions">
+              <button className="btn small" onClick={() => setScreenOpen(false)}>{s.commonClose}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {controlOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setControlOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2>Screen control</h2>
+            <p className="muted small">Android only. Use these controls on the app that is currently on screen.</p>
+            <p className="muted small">Accessibility: {accessEnabled ? 'on' : 'off'} · Overlay: {overlayEnabled ? 'on' : 'off'}</p>
+            <div className="row-actions">
+              <button className="btn small" onClick={() => void openAccessibilitySettings()}>Open accessibility settings</button>
+              <button className="btn small ghost" onClick={() => void openOverlaySettings()}>Overlay permission</button>
+            </div>
+            <label className="field"><span>Text to tap</span><input value={tapQuery} onChange={(e) => setTapQuery(e.target.value)} autoComplete="off" /></label>
+            <div className="row-actions">
+              <button className="btn small primary" onClick={async () => { setControlResult((await tapText(tapQuery)) ? 'Tapped text.' : 'Text not found.'); }}>Tap text</button>
+              <button className="btn small" onClick={async () => { setControlResult(await getScreenSnapshot().then(() => 'Read screen.')); }}>Read screen</button>
+            </div>
+            <div className="field-row">
+              <label className="field"><span>X</span><input value={tapX} onChange={(e) => setTapX(e.target.value)} autoComplete="off" /></label>
+              <label className="field"><span>Y</span><input value={tapY} onChange={(e) => setTapY(e.target.value)} autoComplete="off" /></label>
+            </div>
+            <div className="row-actions">
+              <button className="btn small" onClick={async () => { const x = parseInt(tapX, 10) || 0; const y = parseInt(tapY, 10) || 0; setControlResult((await tapAt(x, y)) ? 'Tapped.' : 'Tap failed.'); }}>Tap at X,Y</button>
+              <button className="btn small" onClick={async () => { setControlResult((await pressBack()) ? 'Back pressed.' : 'Back failed.'); }}>Back</button>
+              <button className="btn small" onClick={async () => { setControlResult((await pressHome()) ? 'Home pressed.' : 'Home failed.'); }}>Home</button>
+            </div>
+            <label className="field"><span>Type text</span><input value={typeValue} onChange={(e) => setTypeValue(e.target.value)} autoComplete="off" /></label>
+            <div className="row-actions">
+              <button className="btn small" onClick={async () => { setControlResult((await typeText(typeValue)) ? 'Typed.' : 'Type failed.'); }}>Type</button>
+            </div>
+            <label className="field"><span>Open app (package)</span><input value={openPackage} onChange={(e) => setOpenPackage(e.target.value)} autoComplete="off" /></label>
+            <div className="row-actions">
+              <button className="btn small" onClick={async () => { setControlResult((await openApp(openPackage)) ? 'Opened app.' : 'Open failed.'); }}>Open app</button>
+              <button className="btn small danger" onClick={async () => { await pressBack(); setControlResult('Stop sent.'); }}>Stop</button>
+            </div>
+            {controlResult && <p className="muted small">{controlResult}</p>}
+            <h3>Floating widget</h3>
+            <label className="field"><span>Widget text</span><input value={widgetText} onChange={(e) => setWidgetText(e.target.value)} autoComplete="off" /></label>
+            <div className="row-actions">
+              <button className="btn small primary" onClick={async () => {
+                try { await startWidget(widgetText || 'Ultron is ready'); setWidgetRunning(true); setControlResult('Widget started.'); } catch (e) { setControlResult((e as Error)?.message || 'Widget failed.'); }
+              }}>Start widget</button>
+              <button className="btn small" onClick={async () => {
+                try { await updateWidget(widgetText || 'Ultron is ready'); setControlResult('Widget updated.'); } catch (e) { setControlResult((e as Error)?.message || 'Update failed.'); }
+              }} disabled={!widgetRunning}>Update text</button>
+              <button className="btn small danger" onClick={async () => {
+                try { await stopWidget(); setWidgetRunning(false); setControlResult('Widget stopped.'); } catch (e) { setControlResult((e as Error)?.message || 'Stop failed.'); }
+              }} disabled={!widgetRunning}>Stop widget</button>
+            </div>
+            <p className="muted small">The widget needs the overlay permission. It shows live status while Ultron works.</p>
+            <div className="row-actions">
+              <button className="btn small" onClick={() => setControlOpen(false)}>{s.commonClose}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={sensitiveOpen}
+        title="Sensitive action"
+        detail="This request may involve passwords, payments, deletion, sending or installation. Do you want Ultron to continue?"
+        onConfirm={() => void confirmSensitiveSend()}
+        onCancel={() => { setSensitiveOpen(false); setPendingSensitiveText(''); }}
+      />
+
     </div>
   );
 }

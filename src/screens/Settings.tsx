@@ -3,8 +3,9 @@ import { useStore } from '../lib/store';
 import { storageEstimate } from '../lib/db';
 import { Avatar } from '../components/Avatar';
 import { formatBytes } from '../lib/models';
+import { isNativeApp, accessibilityEnabled, canDrawOverlays, openAccessibilitySettings, openOverlaySettings } from '../lib/nativeScreen';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const REPO = 'zarifsharker4/ultron';
 
 function cmpVer(a: string, b: string): number {
@@ -38,6 +39,13 @@ export default function SettingsScreen() {
   const [pinErr, setPinErr] = useState('');
   const importRef = useRef<HTMLInputElement>(null);
   const pinOn = !!settings.pinHash;
+  const [accessOn, setAccessOn] = useState<boolean | null>(null);
+  const [overlayOn, setOverlayOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    void accessibilityEnabled().then(setAccessOn).catch(() => setAccessOn(false));
+    void canDrawOverlays().then(setOverlayOn).catch(() => setOverlayOn(false));
+  }, []);
 
   const onExportChats = () => {
     try {
@@ -142,6 +150,11 @@ export default function SettingsScreen() {
     { name: 'Wipe data', desc: 'Delete everything on this device.', action: () => window.scrollTo(0, document.body.scrollHeight), label: 'Below' },
     { name: 'Crash recovery', desc: 'Boot error screen and React error boundary.', action: () => st.toast('Built in. No setup needed.', 'info'), label: 'Built in' },
     { name: 'Privacy', desc: 'No account, no telemetry, keys encrypted at rest.', action: () => st.toast('No account is used.', 'info'), label: 'Built in' },
+    { name: 'Voice output', desc: 'Speak assistant answers aloud when enabled.', action: () => window.scrollTo(0, document.body.scrollHeight), label: 'Below' },
+    { name: 'Security Lab', desc: 'Diagnostic tools for your own device, network and apps.', action: () => st.setScreen('security'), label: 'Open' },
+    { name: 'Screen tools', desc: 'Browser screen share now; Android adds screen reading and control.', action: () => st.setScreen('chat'), label: 'Open' },
+    { name: 'Floating widget', desc: 'Android only: movable bubble shows live progress over other apps.', action: () => st.toast('Available in the Android app.', 'info'), label: 'Android' },
+    { name: 'Sensitive action guard', desc: 'Stops and asks before payments, passwords, deletion and sharing.', action: () => st.setScreen('security'), label: 'Open' },
   ];
   const featureFiltered = featureQuery.trim()
     ? featureList.filter((f) => (f.name + ' ' + f.desc).toLowerCase().includes(featureQuery.trim().toLowerCase()))
@@ -282,6 +295,61 @@ export default function SettingsScreen() {
             }}
           />
         </div>
+      </section>
+
+      <section className="card">
+        <h2>{s.voiceOutputTitle}</h2>
+        <p className="muted small">{s.voiceOutputNote}</p>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={!!settings.speakAnswers}
+            onChange={(e) => void st.updateSettings({ speakAnswers: e.target.checked })}
+          />
+          <span>Speak answers aloud</span>
+        </label>
+        {!('speechSynthesis' in window) && <p className="muted small">This browser does not support speech output.</p>}
+      </section>
+
+      <section className="card">
+        <h2>Screen tools and permissions</h2>
+        <p className="muted small">{s.screenToolsNote}</p>
+        {isNativeApp() ? (
+          <>
+            <div className="stat-grid">
+              <div className="stat"><span className="muted small">Accessibility</span><strong>{accessOn === null ? 'checking...' : accessOn ? 'On' : 'Off'}</strong></div>
+              <div className="stat"><span className="muted small">Overlay</span><strong>{overlayOn === null ? 'checking...' : overlayOn ? 'On' : 'Off'}</strong></div>
+            </div>
+            <div className="row-actions">
+              <button className="btn small" onClick={() => void openAccessibilitySettings()}>Open accessibility settings</button>
+              <button className="btn small ghost" onClick={() => void openOverlaySettings()}>Overlay permission</button>
+              <button className="btn small ghost" onClick={() => st.setScreen('chat')}>Open screen tools</button>
+            </div>
+          </>
+        ) : (
+          <p className="muted small">Browser mode can share a tab or screen with your consent. Full screen reading and control are Android-only.</p>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>Floating widget</h2>
+        <p className="muted small">{s.floatingWidgetNote}</p>
+        {isNativeApp() ? (
+          <p className="muted small">Start, update or stop the widget from Chat &gt; Screen tools. It needs the overlay permission.</p>
+        ) : (
+          <p className="muted small">Android only. Web, iOS, Windows and Linux show this note instead.</p>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>Sensitive action guard</h2>
+        <p className="muted small">{s.sensitiveGuardNote}</p>
+        <ul className="simple-list">
+          <li>Ultron asks before sending a message that mentions payments, passwords, deletion or installation.</li>
+          <li>Deletion and wipe actions keep their own confirmation steps.</li>
+          <li>Password fields are never read or auto-filled.</li>
+        </ul>
+        <button className="btn small ghost" onClick={() => st.setScreen('security')}>Open Security Lab</button>
       </section>
 
       <section className="card updates-card">
