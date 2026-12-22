@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(LlamaBridgePlugin.class);
+        registerPlugin(ScreenBridgePlugin.class);
         super.onCreate(savedInstanceState);
         hardenWebView();
     }
