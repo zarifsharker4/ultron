@@ -1,7 +1,7 @@
 {
   "name": "ultron",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Ultron: one local-first AI assistant for Android, iOS, Windows and Linux.",
   "homepage": "https://github.com/zarifsharker4/ultron",
   "type": "module",
