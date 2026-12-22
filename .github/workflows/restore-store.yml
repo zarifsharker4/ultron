@@ -1,0 +1,22 @@
+name: Restore store file
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Restore complete src/lib/store.tsx
+        run: |
+          git checkout 31a421c4 -- src/lib/store.tsx
+          wc -c src/lib/store.tsx
+          git config user.name "ultron-bot"
+          git config user.email "bot@ultron.local"
+          git add src/lib/store.tsx
+          git diff --cached --quiet && echo "already ok" && exit 0
+          git commit -m "fix: restore complete store.tsx after a truncated push"
+          git push
