@@ -4,4 +4,5 @@
     <string name="title_activity_main">Ultron</string>
     <string name="package_name">com.zarif.ultron</string>
     <string name="custom_url_scheme">com.zarif.ultron</string>
+    <string name="accessibility_service_description">Ultron uses Accessibility to read the screen and perform actions you ask for. It is off until you turn it on in Android settings.</string>
 </resources>
