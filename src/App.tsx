@@ -7,6 +7,7 @@ import KeysScreen from './screens/Keys';
 import ModelsScreen from './screens/Models';
 import RenameScreen from './screens/Rename';
 import SettingsScreen from './screens/Settings';
+import SecurityScreen from './screens/Security';
 import LockScreen from './screens/Lock';
 
 function Icon({ name }: { name: string }) {
@@ -76,6 +77,7 @@ function Shell() {
     items[3],
     { id: 'rename', icon: 'rename', label: s.navRename },
     items[4],
+    { id: 'security', icon: 'settings', label: 'Security' },
   ];
 
   // Desktop keyboard shortcuts.
@@ -152,7 +154,7 @@ function Shell() {
             <Avatar dataUrl={st.settings.avatarDataUrl} size={32} />
             <div>
               <div className="brand-name">{s.appName}</div>
-              <div className="brand-sub">{screen === 'chat' ? s.chatTitle : screen === 'keys' ? s.keysTitle : screen === 'models' ? s.modelsTitle : screen === 'rename' ? s.renameTitle : screen === 'settings' ? s.settingsTitle : s.navStart}</div>
+              <div className="brand-sub">{screen === 'chat' ? s.chatTitle : screen === 'keys' ? s.keysTitle : screen === 'models' ? s.modelsTitle : screen === 'rename' ? s.renameTitle : screen === 'settings' ? s.settingsTitle : screen === 'security' ? 'Security Lab' : s.navStart}</div>
             </div>
           </div>
           {screen === 'chat' && (
@@ -169,6 +171,7 @@ function Shell() {
           {screen === 'models' && <ModelsScreen />}
           {screen === 'rename' && <RenameScreen />}
           {screen === 'settings' && <SettingsScreen />}
+          {screen === 'security' && <SecurityScreen />}
         </main>
 
         <nav className="bottom-nav" aria-label="Main navigation">
