@@ -37,6 +37,7 @@ body {
   overflow: hidden;
 }
 
+/* no scanlines: clean light surface */
 ::selection { background: var(--red); color: #000; }
 
 h1, h2, h3 {
@@ -943,6 +944,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
     border-left: 0;
     color: var(--red-2);
   }
+  .bottom-nav .nav-btn.active { color: var(--red-2); }
   .bottom-nav .nav-btn svg { width: 17px; height: 17px; }
   .bottom-nav .nav-btn span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -997,3 +999,19 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 @media (min-width: 1500px) {
   .content { padding: 26px 36px 30px; }
 }
+
+/* Ultron 2.1 additions */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+.modal-card { width: min(560px, 100%); max-height: 85vh; overflow: auto; background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+.notice-box { border: 1px solid var(--border); border-left: 3px solid var(--red-3); padding: 10px 12px; margin: 10px 0; background: var(--bg-2); border-radius: 8px; }
+.check-row { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; }
+.simple-list { margin: 8px 0 12px 18px; }
+.scan-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.scan-table th, .scan-table td { border: 1px solid var(--border); padding: 6px; text-align: left; vertical-align: top; }
+.scan-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; }
+.scan-row { display: flex; justify-content: space-between; gap: 10px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; }
+.scan-row.warn { border-color: var(--red-3); }
+.scan-row.bad { border-color: var(--red); }
+.scan-row.ok { border-color: var(--ok, #2f7d4f); }
+.screen-snapshot { white-space: pre-wrap; max-height: 240px; overflow: auto; background: var(--bg-2); border: 1px solid var(--border); padding: 10px; border-radius: 8px; }
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
