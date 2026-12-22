@@ -46,6 +46,8 @@ export interface AppSettings {
   activeLocalModelId: string | null;
   useLocal: boolean;
   avatarDataUrl?: string;
+  /** Speak assistant answers aloud when the browser or device supports it. */
+  speakAnswers?: boolean;
   /** Optional app-lock PIN: PBKDF2-SHA-256 hash and per-install salt (hex). */
   pinHash?: string;
   pinSalt?: string;
