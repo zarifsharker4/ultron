@@ -9,8 +9,9 @@ import { getDeviceInfo, getEngine, loadModel, unloadModel, generateLocal, delete
 import { CATALOG, CatalogModel, DeviceInfo, getCatalogModel, isPhonePlatform } from './models';
 import { calc, nowText } from './tools';
 import { searchWeb } from './search';
+import { speakText, stopTts } from './tts';
 
-export type Screen = 'start' | 'chat' | 'keys' | 'models' | 'rename' | 'settings';
+export type Screen = 'start' | 'chat' | 'keys' | 'models' | 'rename' | 'settings' | 'security';
 
 export interface Toast {
   id: number;
@@ -61,6 +62,7 @@ interface StoreValue {
   useLocalModel: (model: CatalogModel) => Promise<void>;
   runModelTest: (model: CatalogModel) => Promise<string>;
   setAvatar: (dataUrl: string | undefined) => Promise<void>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   wipe: () => Promise<void>;
   locked: boolean;
   unlock: (pin: string) => Promise<boolean>;
@@ -403,6 +405,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         working = { ...working, updatedAt: Date.now(), messages: working.messages.map((m, i) => (i === last ? msg : m)) };
         show();
         await persistChat(working);
+        if (!error && settingsRef.current.speakAnswers) speakText(content);
       };
 
       try {
@@ -551,6 +554,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const stop = useCallback(() => {
     abortRef.current?.abort();
+    stopTts();
   }, []);
 
   // ---------- Local models ----------
@@ -656,6 +660,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     await saveSettings({ ...settingsRef.current, avatarDataUrl: dataUrl });
   }, [saveSettings]);
 
+  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
+    await saveSettings({ ...settingsRef.current, ...patch });
+  }, [saveSettings]);
+
   const wipe = useCallback(async () => {
     abortRef.current?.abort();
     try {
@@ -750,6 +758,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     useLocalModel,
     runModelTest,
     setAvatar,
+    updateSettings,
     wipe,
     locked,
     unlock,
